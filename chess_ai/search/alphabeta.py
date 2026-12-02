@@ -6,7 +6,7 @@ Phụ trách: TV1 (Core, Classical Search, UCT & RL Lead)
 """
 
 import time
-from typing import Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import chess
 from chess_ai.core.evaluation import MATE_VALUE, evaluate_board
 from chess_ai.core.zobrist import compute_zobrist_hash
@@ -37,6 +37,7 @@ class _SearchContext:
         self.deadline = self.start_time + time_limit if time_limit is not None else None
         self.max_nodes = max_nodes
         self.nodes = 0
+        self.cutoffs = 0
         self.stopped = False
 
     def tick(self) -> None:
@@ -98,6 +99,8 @@ def _negamax(
     use_move_ordering: bool,
     use_quiescence: bool,
     use_pvs: bool = False,
+    trace_data: Optional[Dict[str, Any]] = None,
+    parent_root_move: Optional[chess.Move] = None,
 ) -> Tuple[float, Optional[chess.Move]]:
     ctx.tick()
     if ctx.stopped:
@@ -165,6 +168,8 @@ def _negamax(
 
     try:
         for move_idx, move in enumerate(legal_moves):
+            child_trace = trace_data if (trace_data is not None and ply == 0) else None
+            child_parent = move if (trace_data is not None and ply == 0) else None
             board.push(move)
             if not use_alpha_beta:
                 child_score, _ = _negamax(
@@ -182,6 +187,8 @@ def _negamax(
                     use_move_ordering,
                     use_quiescence,
                     use_pvs,
+                    trace_data=child_trace,
+                    parent_root_move=child_parent,
                 )
             elif not use_pvs or move_idx == 0 or alpha == -_INF:
                 child_score, _ = _negamax(
@@ -199,6 +206,8 @@ def _negamax(
                     use_move_ordering,
                     use_quiescence,
                     use_pvs,
+                    trace_data=child_trace,
+                    parent_root_move=child_parent,
                 )
             else:
                 # Principal Variation Search (null-window probe)
@@ -217,6 +226,8 @@ def _negamax(
                     use_move_ordering,
                     use_quiescence,
                     use_pvs,
+                    trace_data=child_trace,
+                    parent_root_move=child_parent,
                 )
                 if not ctx.stopped and alpha < -child_score < beta:
                     child_score, _ = _negamax(
@@ -234,6 +245,8 @@ def _negamax(
                         use_move_ordering,
                         use_quiescence,
                         use_pvs,
+                        trace_data=child_trace,
+                        parent_root_move=child_parent,
                     )
             board.pop()
 
@@ -241,17 +254,46 @@ def _negamax(
                 return best_score, best_move
 
             score = -child_score
-            if score > best_score:
+            is_new_best = score > best_score
+            if is_new_best:
                 best_score = score
                 best_move = move
 
+            was_cutoff = False
             if use_alpha_beta:
                 if score > alpha:
                     alpha = score
                 if alpha >= beta:
+                    ctx.cutoffs += 1
+                    was_cutoff = True
                     if use_move_ordering and orderer is not None:
                         orderer.record_cutoff(board, move, ply, depth)
-                    break
+
+            if trace_data is not None:
+                if ply == 0:
+                    trace_data.setdefault("current_root_moves", []).append(
+                        {
+                            "move": move,
+                            "score": float(score),
+                            "is_new_best": is_new_best,
+                            "pruned": was_cutoff,
+                        }
+                    )
+                elif ply == 1 and parent_root_move is not None:
+                    rep_map = trace_data.setdefault("current_replies", {})
+                    rep_list = rep_map.setdefault(parent_root_move, [])
+                    if len(rep_list) < 4 or was_cutoff:
+                        rep_list.append(
+                            {
+                                "move": move,
+                                "score": float(-score),
+                                "pruned": was_cutoff,
+                                "remaining": max(0, len(legal_moves) - move_idx - 1) if was_cutoff else 0,
+                            }
+                        )
+
+            if was_cutoff:
+                break
     finally:
         if added_hash:
             path_hashes.discard(zobrist_key)
@@ -282,6 +324,33 @@ def _negamax(
     return best_score, best_move
 
 
+def _extract_pv_from_tt(
+    board: chess.Board,
+    first_move: chess.Move,
+    tt: Optional[TranspositionTable],
+    max_len: int = 6,
+) -> List[chess.Move]:
+    """Trích xuất chuỗi Principal Variation (PV) trực tiếp từ Bảng chuyển vị thật."""
+    pv: List[chess.Move] = []
+    probe_board = board.copy(stack=False)
+    seen_hashes: Set[int] = set()
+    cur_move: Optional[chess.Move] = first_move
+    while cur_move is not None and len(pv) < max_len:
+        if cur_move not in probe_board.legal_moves:
+            break
+        pv.append(cur_move)
+        probe_board.push(cur_move)
+        key = compute_zobrist_hash(probe_board)
+        if key in seen_hashes:
+            break
+        seen_hashes.add(key)
+        if tt is None:
+            break
+        entry = tt.lookup(key)
+        cur_move = entry.best_move if entry is not None else None
+    return pv
+
+
 def search_alphabeta(
     board: chess.Board,
     max_depth: int = 4,
@@ -295,6 +364,7 @@ def search_alphabeta(
     use_pvs: bool = False,
     use_aspiration: bool = False,
     aspiration_window: float = 50.0,
+    trace_data: Optional[Dict[str, Any]] = None,
 ) -> Tuple[chess.Move, Dict[str, float]]:
     """
     Thực hiện tìm kiếm Iterative Deepening Alpha-Beta và trả về (best_move, stats).
@@ -320,11 +390,17 @@ def search_alphabeta(
     work_board = board.copy(stack=False)
 
     for depth in range(1, max(1, max_depth) + 1):
+        if trace_data is not None:
+            trace_data["current_root_moves"] = []
+            trace_data["current_replies"] = {}
         if use_alpha_beta and use_aspiration and depth >= 3 and abs(best_value) < _MATE_THRESHOLD:
             delta = max(10.0, float(aspiration_window))
             asp_alpha = best_value - delta
             asp_beta = best_value + delta
             while True:
+                if trace_data is not None:
+                    trace_data["current_root_moves"] = []
+                    trace_data["current_replies"] = {}
                 val, move = _negamax(
                     work_board,
                     depth=depth,
@@ -340,6 +416,7 @@ def search_alphabeta(
                     use_move_ordering=use_move_ordering,
                     use_quiescence=use_quiescence,
                     use_pvs=use_pvs,
+                    trace_data=trace_data,
                 )
                 if ctx.stopped:
                     break
@@ -367,6 +444,7 @@ def search_alphabeta(
                 use_move_ordering=use_move_ordering,
                 use_quiescence=use_quiescence,
                 use_pvs=use_pvs,
+                trace_data=trace_data,
             )
         if ctx.stopped and completed_depth >= 1:
             break
@@ -374,6 +452,22 @@ def search_alphabeta(
             best_move = move
             best_value = val
             completed_depth = depth
+            if trace_data is not None:
+                pv_moves = _extract_pv_from_tt(board, best_move, active_tt, max_len=min(6, depth + 2))
+                cur_tt_hits = (active_tt.hits - initial_hits) if active_tt is not None else 0
+                trace_data.setdefault("iterations", []).append(
+                    {
+                        "depth": depth,
+                        "best_move": best_move,
+                        "best_value": float(best_value),
+                        "nodes": int(ctx.nodes),
+                        "cutoffs": int(ctx.cutoffs),
+                        "tt_hits": int(cur_tt_hits),
+                        "pv_moves": pv_moves,
+                        "root_moves": list(trace_data.get("current_root_moves", [])),
+                        "replies": {k: list(v) for k, v in trace_data.get("current_replies", {}).items()},
+                    }
+                )
         if ctx.stopped or abs(best_value) >= _MATE_THRESHOLD:
             break
 
@@ -385,6 +479,7 @@ def search_alphabeta(
         "depth": float(completed_depth),
         "eval": float(best_value),
         "tt_hits": float(tt_hits),
+        "cutoffs": float(ctx.cutoffs),
         "time_sec": float(elapsed),
     }
     return best_move, stats

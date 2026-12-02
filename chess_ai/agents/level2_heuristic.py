@@ -119,6 +119,7 @@ class Level2HeuristicAgent(BaseAgent):
         env: ChessEnv,
         time_limit: Optional[float] = None,
         max_workload: Optional[int] = None,
+        collect_trace: bool = False,
     ) -> chess.Move:
         """Chọn nước đi theo thứ tự ưu tiên 3 tầng (Think 1 -> Think 2 -> Think 3) & ghi nhận xung đột luật."""
         t0 = time.perf_counter()
@@ -148,6 +149,26 @@ class Level2HeuristicAgent(BaseAgent):
                     "conflicts_detected": 0,
                     "conflict_examples": [],
                 }
+                if collect_trace:
+                    san = board.san(move)
+                    self.last_search_stats["trace_tier_counts"] = {1: 1, 2: 0, 3: max(0, len(legal_moves) - 1), 4: 0, 5: 0, 6: 0}
+                    self.last_search_stats["trace_candidates"] = [
+                        {
+                            "move": move,
+                            "san": san,
+                            "uci": move.uci(),
+                            "tier": 1,
+                            "rule": "T1_MATE_IN_1",
+                            "static_eval": float(MATE_VALUE),
+                            "center_bonus": 0.0,
+                            "threat": 0.0,
+                            "score": float(MATE_VALUE),
+                            "is_conflict": False,
+                            "pos_sigs": ["MATE_IN_1"],
+                            "neg_sigs": [],
+                        }
+                    ]
+                    self.last_search_stats["trace_conflicts"] = []
                 return move
             board.pop()
 
@@ -158,6 +179,9 @@ class Level2HeuristicAgent(BaseAgent):
         nodes = 0
         conflicts_detected = 0
         conflict_examples: List[str] = []
+        trace_candidates: List[Dict[str, Any]] = []
+        trace_conflicts: List[Dict[str, Any]] = []
+        trace_tier_counts: Dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
 
         candidates = list(legal_moves)
         self._rng.shuffle(candidates)
@@ -255,6 +279,37 @@ class Level2HeuristicAgent(BaseAgent):
                 best_move = move
                 best_rule = rule
 
+            if collect_trace:
+                san = board.san(move)
+                trace_tier_counts[tier] = trace_tier_counts.get(tier, 0) + 1
+                short_rule = rule.replace("RULE_", "")
+                has_conflict = bool(positive_signals and negative_signals)
+                trace_candidates.append(
+                    {
+                        "move": move,
+                        "san": san,
+                        "uci": move.uci(),
+                        "tier": tier,
+                        "rule": short_rule,
+                        "static_eval": float(static_eval),
+                        "center_bonus": float(center_bonus),
+                        "threat": float(self.see_hanging_weight * opp_see_threat),
+                        "score": float(score),
+                        "is_conflict": has_conflict,
+                        "pos_sigs": list(positive_signals),
+                        "neg_sigs": list(negative_signals),
+                    }
+                )
+                if has_conflict:
+                    trace_conflicts.append(
+                        {
+                            "san": san,
+                            "tier": tier,
+                            "rule": short_rule,
+                            "detail": f"{'+'.join(positive_signals)}  vs  {'+'.join(negative_signals)}",
+                        }
+                    )
+
             if time_limit is not None and (time.perf_counter() - t0) >= time_limit:
                 break
 
@@ -269,4 +324,8 @@ class Level2HeuristicAgent(BaseAgent):
             "conflicts_detected": conflicts_detected,
             "conflict_examples": conflict_examples,
         }
+        if collect_trace:
+            self.last_search_stats["trace_candidates"] = trace_candidates
+            self.last_search_stats["trace_conflicts"] = trace_conflicts
+            self.last_search_stats["trace_tier_counts"] = trace_tier_counts
         return best_move

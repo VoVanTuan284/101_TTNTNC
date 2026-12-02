@@ -8,7 +8,7 @@ Phụ trách: TV1 (Core, Classical Search, UCT & RL Lead)
 import math
 import random
 import time
-from typing import Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import chess
 from chess_ai.core.evaluation import evaluate_board_tanh, see_capture
 from chess_ai.core.zobrist import compute_zobrist_hash
@@ -139,6 +139,7 @@ def run_uct_search(
     root: Optional[MCTSNode] = None,
     rng: Optional[random.Random] = None,
     rollout_mode: str = "see_tactical",
+    on_trace_step: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Tuple[chess.Move, Dict[str, float], MCTSNode]:
     """Thực thi tìm kiếm Vanilla MCTS (UCT) và trả về (best_move, stats, root)."""
     if rollout_mode not in ("see_tactical", "uniform"):
@@ -166,6 +167,18 @@ def run_uct_search(
     if len(legal_moves) == 1:
         only_move = legal_moves[0]
         child_q = root.children[only_move].q_value if only_move in root.children else 0.0
+        if on_trace_step is not None:
+            on_trace_step(
+                {
+                    "event": "shortcut",
+                    "reason": "forced_move",
+                    "root": root,
+                    "best_move": only_move,
+                    "completed_sims": 0,
+                    "leaf_value": float(child_q),
+                    "path_moves": [only_move],
+                }
+            )
         return only_move, {
             "nodes": 1.0,
             "simulations": 0.0,
@@ -180,6 +193,18 @@ def run_uct_search(
         if mate_probe.gives_check(m):
             mate_probe.push(m)
             if mate_probe.is_checkmate():
+                if on_trace_step is not None:
+                    on_trace_step(
+                        {
+                            "event": "shortcut",
+                            "reason": "mate_in_1",
+                            "root": root,
+                            "best_move": m,
+                            "completed_sims": 0,
+                            "leaf_value": 1.0,
+                            "path_moves": [m],
+                        }
+                    )
                 return m, {
                     "nodes": 1.0,
                     "simulations": 0.0,
@@ -194,6 +219,19 @@ def run_uct_search(
     max_sims = simulations if simulations > 0 else 1
     base_history_counts = _build_history_zobrist_counts(board)
 
+    if on_trace_step is not None:
+        on_trace_step(
+            {
+                "event": "init",
+                "root": root,
+                "completed_sims": 0,
+                "leaf_value": 0.0,
+                "path_moves": [],
+            }
+        )
+
+    next_trace_sim = 1
+
     while completed_sims < max_sims:
         if deadline is not None and completed_sims > 0 and time.perf_counter() >= deadline:
             break
@@ -203,10 +241,13 @@ def run_uct_search(
         sim_counts = dict(base_history_counts)
         rep_draw = False
         tree_depth = 0
+        path_moves: Optional[List[chess.Move]] = [] if on_trace_step is not None else None
 
         # 1. Selection
         while node.is_expanded():
             move, child = _select_uct_child(node, c_uct, local_rng)
+            if path_moves is not None:
+                path_moves.append(move)
             work_board.push(move)
             tree_depth += 1
             if child.zobrist_key is None:
@@ -227,6 +268,8 @@ def run_uct_search(
             if node_moves:
                 node.expand(node_moves)
                 move, child = _select_uct_child(node, c_uct, local_rng)
+                if path_moves is not None:
+                    path_moves.append(move)
                 work_board.push(move)
                 tree_depth += 1
                 if child.zobrist_key is None:
@@ -249,10 +292,37 @@ def run_uct_search(
         _backpropagate(node, leaf_value)
         completed_sims += 1
 
+        if on_trace_step is not None and completed_sims >= next_trace_sim:
+            on_trace_step(
+                {
+                    "event": "step",
+                    "root": root,
+                    "completed_sims": completed_sims,
+                    "leaf_value": float(leaf_value),
+                    "path_moves": list(path_moves) if path_moves is not None else [],
+                }
+            )
+            if completed_sims < 3:
+                next_trace_sim = completed_sims + 1
+            else:
+                next_trace_sim = max(completed_sims + 1, int(completed_sims * 1.85))
+
     best_move, best_child = max(
         root.children.items(),
         key=lambda item: (item[1].visit_count, item[1].q_value),
     )
+
+    if on_trace_step is not None:
+        on_trace_step(
+            {
+                "event": "done",
+                "root": root,
+                "best_move": best_move,
+                "completed_sims": completed_sims,
+                "leaf_value": float(best_child.q_value),
+                "path_moves": [best_move],
+            }
+        )
 
     elapsed = time.perf_counter() - t0
     stats: Dict[str, float] = {

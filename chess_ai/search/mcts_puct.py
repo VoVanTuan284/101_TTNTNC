@@ -14,7 +14,7 @@ Phụ trách: TV2 (DL, ETL, PUCT & Self-Play Lead)
 from collections import OrderedDict
 import math
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import chess
 import numpy as np
 import torch
@@ -389,6 +389,7 @@ def run_puct_search(
     max_cache_size: int = 8192,
     batch_size: int = 1,
     uniform_prior: bool = False,
+    on_trace_step: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Tuple[chess.Move, Dict[str, Any], MCTSNode]:
     """
     Thực thi tìm kiếm Guided MCTS (PUCT) dẫn hướng bởi Policy Prior P(s, a) và Value Head V(s).
@@ -457,6 +458,18 @@ def run_puct_search(
     eff_batch_size = max(1, int(batch_size)) if isinstance(model, torch.nn.Module) else 1
     root_fpu = 0.0 if not eval_mode else float(fpu_reduction)
 
+    if on_trace_step is not None:
+        on_trace_step(
+            {
+                "event": "init",
+                "root": root,
+                "completed_sims": 0,
+                "leaf_value": float(root_value),
+                "path_moves": [],
+            }
+        )
+    next_trace_sim = 1
+
     while completed_sims < max_sims:
         if deadline is not None and completed_sims > 0 and time.perf_counter() >= deadline:
             break
@@ -466,11 +479,14 @@ def run_puct_search(
             work_board = board.copy(stack=False)
             depth = 0
             path_counts: Dict[int, int] = {}
+            path_moves: Optional[List[chess.Move]] = [] if on_trace_step is not None else None
 
             # 1. Selection: đi xuống theo PUCT (có FPU reduction) cho tới khi gặp nút lá
             while node.is_expanded():
                 node_fpu = root_fpu if node is root else float(fpu_reduction)
                 move, child = _select_puct_child(node, c_puct, fpu_reduction=node_fpu)
+                if path_moves is not None:
+                    path_moves.append(move)
                 work_board.push(move)
                 depth += 1
                 if child.zobrist_key is None:
@@ -513,6 +529,21 @@ def run_puct_search(
             # 3. Backpropagation (chuẩn dấu Negamax)
             _backpropagate(node, leaf_value)
             completed_sims += 1
+
+            if on_trace_step is not None and completed_sims >= next_trace_sim:
+                on_trace_step(
+                    {
+                        "event": "step",
+                        "root": root,
+                        "completed_sims": completed_sims,
+                        "leaf_value": float(leaf_value),
+                        "path_moves": list(path_moves) if path_moves is not None else [],
+                    }
+                )
+                if completed_sims < 3:
+                    next_trace_sim = completed_sims + 1
+                else:
+                    next_trace_sim = max(completed_sims + 1, int(completed_sims * 1.85))
         else:
             # Batched Leaf Evaluation với Virtual Loss (tăng tốc mạnh trên GPU)
             target_batch = min(eff_batch_size, max_sims - completed_sims)
@@ -521,22 +552,30 @@ def run_puct_search(
             pending_moves: List[List[chess.Move]] = []
             pending_keys: List[int] = []
             immediate_updates: List[Tuple[MCTSNode, float]] = []
+            last_batch_path: List[chess.Move] = []
+            last_batch_val: float = float(root_value)
 
             for _ in range(target_batch):
                 node = root
                 work_board = board.copy(stack=False)
                 depth = 0
                 path_counts = {}
+                cur_path: Optional[List[chess.Move]] = [] if on_trace_step is not None else None
 
                 while node.is_expanded():
                     node_fpu = root_fpu if node is root else float(fpu_reduction)
                     move, child = _select_puct_child(node, c_puct, fpu_reduction=node_fpu)
+                    if cur_path is not None:
+                        cur_path.append(move)
                     work_board.push(move)
                     depth += 1
                     if child.zobrist_key is None:
                         child.zobrist_key = compute_zobrist_hash(work_board)
                     path_counts[child.zobrist_key] = path_counts.get(child.zobrist_key, 0) + 1
                     node = child
+
+                if cur_path is not None:
+                    last_batch_path = cur_path
 
                 if depth > max_tree_depth:
                     max_tree_depth = depth
@@ -577,6 +616,7 @@ def run_puct_search(
             for node, val in immediate_updates:
                 _revert_virtual_loss(node)
                 _backpropagate(node, val)
+                last_batch_val = float(val)
                 completed_sims += 1
 
             # Forward 1 lượt duy nhất cho toàn bộ batch lá mới
@@ -596,7 +636,20 @@ def run_puct_search(
                         node.expand(moves, priors=priors)
                     _revert_virtual_loss(node)
                     _backpropagate(node, leaf_val)
+                    last_batch_val = float(leaf_val)
                     completed_sims += 1
+
+            if on_trace_step is not None and completed_sims >= next_trace_sim:
+                on_trace_step(
+                    {
+                        "event": "step",
+                        "root": root,
+                        "completed_sims": completed_sims,
+                        "leaf_value": last_batch_val,
+                        "path_moves": list(last_batch_path),
+                    }
+                )
+                next_trace_sim = max(completed_sims + 1, int(completed_sims * 1.85))
 
     eff_temp = (0.0 if eval_mode else 1.0) if temperature is None else float(temperature)
     pi_4096, move_probs = _compute_root_policy_target(
@@ -621,6 +674,18 @@ def run_puct_search(
         chosen_idx = int(local_rng.choice(len(moves_list), p=probs_arr))
         best_move = moves_list[chosen_idx]
         best_child = root.children[best_move]
+
+    if on_trace_step is not None:
+        on_trace_step(
+            {
+                "event": "done",
+                "root": root,
+                "best_move": best_move,
+                "completed_sims": completed_sims,
+                "leaf_value": float(best_child.q_value),
+                "path_moves": [best_move],
+            }
+        )
 
     elapsed = time.perf_counter() - t0
     stats: Dict[str, Any] = {

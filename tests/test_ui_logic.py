@@ -183,6 +183,9 @@ def test_analysis_tab_workflow() -> None:
         assert app.active_tab == "analysis"
         assert app.analysis_source_mode == "play"
         assert len(app.analysis_records) == 4
+        # Đảm bảo toàn bộ 4 nước đi được đánh giá chất lượng ngay khi mở Tab Analysis
+        assert len(app.analysis_move_grades) == 4
+        assert set(app.analysis_move_grades.keys()) == {1, 2, 3, 4}
 
         # 3. Nhảy về nước đi số 2 và gọi đánh giá trực tiếp bằng Level2
         app._set_analysis_index(2, auto_run=False)
@@ -230,3 +233,192 @@ def test_analysis_tab_workflow() -> None:
         app._draw(surface, pygame)
     finally:
         app.executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_thinking_submode_and_reasoning_tracer_all_families() -> None:
+    import pygame
+    from chess_ai.ui.reasoning_tracer import generate_reasoning_trace
+
+    app = ChessPygameApp(agent_id="level2", mode="human_vs_ai")
+    try:
+        pygame.init()
+        surface = pygame.Surface(app.WINDOW_SIZE)
+
+        # Mở Tab Analysis và chuyển sang Sub-mode "Mô phỏng tư duy AI"
+        app._handle_click((300, 20), pygame)
+        assert app.active_tab == "analysis"
+        assert app.analysis_submode == "review"
+
+        # Click nút "Mô phỏng tư duy AI [T]" ở đáy cột trái (x: 12..258, y: 686..722)
+        app._handle_click((120, 700), pygame)
+        assert app.analysis_submode == "thinking"
+
+        # Kiểm tra bộ sinh vết tư duy và hàm vẽ chuyên biệt cho toàn bộ 5 họ thuật toán
+        test_fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        expected_families = [
+            ("level1", "random"),
+            ("level2", "heuristic"),
+            ("level3", "alphabeta"),
+            ("level4", "mcts"),
+            ("level5", "neural"),
+            ("level7", "mcts"),
+            ("level8", "mcts"),
+        ]
+        for aid, fam in expected_families:
+            ag = app._get_analysis_agent(aid)
+            trace = generate_reasoning_trace(fen=test_fen, agent_id=aid, agent=ag)
+            assert trace.family == fam
+            assert len(trace.steps) >= 2
+            assert trace.best_move_uci != "-"
+
+            # Gắn vào UI và vẽ ở bước đầu + bước cuối để chắc chắn không lỗi đồ họa
+            app.analysis_agent_id = aid
+            app.thinking_trace = trace
+            app.thinking_step_idx = 0
+            app._draw(surface, pygame)
+            app.thinking_step_idx = len(trace.steps) - 1
+            app._draw(surface, pygame)
+
+        # Kiểm tra phím mũi tên chuyển bước và nút quay về "Phân tích ván đấu"
+        app.thinking_step_idx = 0
+        app._handle_key(pygame.K_RIGHT, pygame)
+        assert app.thinking_step_idx == 1
+        app._handle_click((80, 68), pygame)
+        assert app.analysis_submode == "review"
+    finally:
+        app.executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_analysis_export_custom_save_location(tmp_path, monkeypatch) -> None:
+    app = ChessPygameApp(agent_id="level2", mode="human_vs_ai")
+    try:
+        for uci in ("e2e4", "e7e5", "g1f3", "b8c6"):
+            app._play_action(chess.Move.from_uci(uci))
+        app._sync_analysis_from_play()
+
+        # 1. Người dùng hủy hộp thoại lưu file -> không ghi tệp nào
+        monkeypatch.setattr(app, "_browse_save_file", lambda **kwargs: None)
+        assert app._export_analysis_to_pgn() is None
+        assert "hủy" in app.analysis_status.lower()
+
+        # 2. Chọn lưu ra thư mục tùy chọn dưới 3 định dạng chuẩn PGN, FEN, JSONL
+        for ext in (".pgn", ".fen", ".jsonl"):
+            out_file = tmp_path / "custom_dir" / f"my_game{ext}"
+            monkeypatch.setattr(app, "_browse_save_file", lambda _p=out_file, **kwargs: _p)
+            saved = app._export_analysis_to_pgn()
+            assert saved == out_file
+            assert out_file.exists()
+            assert out_file.read_text(encoding="utf-8").strip() != ""
+    finally:
+        app.executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_single_source_of_truth_analysis_and_thinking_consistency() -> None:
+    """Đảm bảo 100% nước đi ở Tab Analysis và chế độ Mô phỏng tư duy là cùng 1 lượt chạy, không chạy lại."""
+    app = ChessPygameApp(agent_id="level3", mode="human_vs_ai")
+    try:
+        test_fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        app._load_analysis_game_entry(
+            {"title": "Italian Test", "initial_fen": test_fen, "moves": [], "headers": {}}
+        )
+        app.analysis_budget_mode = "workload"
+        app.analysis_workload = 40
+
+        for aid in ("level1", "level2", "level3", "level4", "level5", "level7", "level8"):
+            app.analysis_agent_id = aid
+            res = app._evaluate_position_with_agent(
+                fen=test_fen,
+                agent_id=aid,
+                budget_mode="workload",
+                time_limit=1.0,
+                workload=40,
+                collect_trace=True,
+            )
+            trace = res["reasoning_trace"]
+            assert trace is not None
+            # Nước đi ở Tab Analysis và ở Mô phỏng tư duy phải trùng khớp tuyệt đối
+            assert res["best_uci"] == trace.best_move_uci
+            assert res["best_san"] == trace.best_move_san
+            assert len(trace.steps) >= 2
+
+            # Lưu vào cache chung rồi mở chế độ Mô phỏng -> phải dùng ngay trace có sẵn, không submit job mới
+            key = app._current_analysis_cache_key(test_fen, aid)
+            app._put_analysis_cache(key, res)
+            app.thinking_future = None
+            app._enter_thinking_submode()
+            assert app.thinking_trace is trace
+            assert app.thinking_future is None
+    finally:
+        app.executor.shutdown(wait=False, cancel_futures=True)
+        app.analysis_executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_five_critical_analysis_fixes() -> None:
+    """Kiểm thử toàn bộ 5 lỗi quan trọng vừa sửa trong Tab Analysis."""
+    import pygame
+
+    app = ChessPygameApp(agent_id="level3", mode="human_vs_ai")
+    try:
+        for uci in ("f2f3", "e7e5", "g2g4", "d8h4"):
+            app._play_action(chess.Move.from_uci(uci))
+
+        app._handle_click((300, 20), pygame)
+        assert app.active_tab == "analysis"
+
+        # Fix 1 & Fix 5: Tại nước cuối ván (ply=4, Qh4#), vẫn có đánh giá cho chính nước cuối và tách Trắng/Đen
+        app._set_analysis_index(len(app.analysis_records), auto_run=False)
+        last_grade = app.analysis_move_grades.get(app.analysis_index)
+        assert last_grade is not None
+        assert last_grade["played_san"] == "Qh4#"
+        assert last_grade["mover_is_white"] is False
+        assert app.analysis_move_grades[1]["mover_is_white"] is True
+        assert app.analysis_move_grades[2]["mover_is_white"] is False
+
+        # Fix 3: Executor tách biệt khỏi Tab Play + LRU cache cap hoạt động đúng
+        assert app.analysis_executor is not app.executor
+        app._analysis_cache_max = 3
+        for i in range(5):
+            app._put_analysis_cache((f"fen_{i}", "level2", "workload", 100.0), {"idx": i})
+        assert len(app.analysis_cache) == 3
+        assert ("fen_0", "level2", "workload", 100.0) not in app.analysis_cache
+        assert ("fen_4", "level2", "workload", 100.0) in app.analysis_cache
+
+        # Fix 4: Hitbox bảng Hội đồng AI chính xác ở cả dòng 0 và dòng 5 (step 46px từ y=124)
+        fen = str(app.analysis_env.render("fen"))
+        council_ids = ["level2", "level3", "level4", "level5", "level7", "level8"]
+        app.analysis_multi_results[fen] = [
+            {
+                "agent_id": aid,
+                "agent_name": aid,
+                "best_san": "e4",
+                "display_eval": "+0.10",
+                "depth": 3,
+                "nodes": 100,
+                "simulations": 40,
+                "top_policy_prob": 0.42,
+                "latency_ms": 12.0,
+            }
+            for aid in council_ids
+        ]
+        app.analysis_auto_analyze = False
+        app.analysis_right_view = "multi"
+        # Click chính giữa dòng thứ 5 (index=4 -> level7: ry = 124 + 4*46 = 308..348)
+        app._handle_click((1050, 124 + 4 * 46 + 15), pygame)
+        assert app.analysis_agent_id == "level7"
+        assert app.analysis_right_view == "single"
+
+        # Click chính giữa dòng thứ 6 (index=5 -> level8: ry = 124 + 5*46 = 354..394)
+        app.analysis_right_view = "multi"
+        app._handle_click((1050, 124 + 5 * 46 + 15), pygame)
+        assert app.analysis_agent_id == "level8"
+
+        # Xác nhận vẽ giao diện mới (bảng Trắng/Đen + Accuracy % + Hội đồng AI) không lỗi
+        pygame.init()
+        surface = pygame.Surface(app.WINDOW_SIZE)
+        app.analysis_right_view = "single"
+        app._draw(surface, pygame)
+        app.analysis_right_view = "multi"
+        app._draw(surface, pygame)
+    finally:
+        app.executor.shutdown(wait=False, cancel_futures=True)
+        app.analysis_executor.shutdown(wait=False, cancel_futures=True)
