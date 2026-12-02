@@ -179,6 +179,7 @@ class ChessPygameApp:
         self.agent = self.black_agent if player_color == "white" else self.white_agent
         self.records: list[MoveRecord] = []
         self.replay_index = 0
+        self.move_history_scroll = 0
         self.selected_square: Optional[int] = None
         self.message = "Lượt Trắng"
         self.ai_future: Optional[Future[Any]] = None
@@ -292,6 +293,7 @@ class ChessPygameApp:
         self._mixer_ready: Optional[bool] = None
         self._piece_preview_cache: dict[str, Any] = {}
         self.available_piece_sets = self._discover_piece_sets()
+        self._init_analysis_state()
         self._apply_theme("dark")
         self._apply_board_theme("classic_green")
         self._load_existing_lab_results()
@@ -338,11 +340,19 @@ class ChessPygameApp:
                         total_rows = (len(self.lab_live_games) + 2) // 3
                         max_scroll = max(0, total_rows - 2)
                         self.lab_games_scroll = max(0, min(max_scroll, self.lab_games_scroll - event.y))
+                    elif event.type == pygame.MOUSEWHEEL and self.active_tab == "play" and not self.modal_open and not self.settings_open:
+                        mx, my = self.mouse_pos
+                        if (mx < 0 or (952 <= mx <= 1268 and 468 <= my <= 652)) and self.records:
+                            total_rows = (len(self.records) + 1) // 2
+                            max_scroll = max(0, total_rows - 7)
+                            self.move_history_scroll = max(0, min(max_scroll, self.move_history_scroll - event.y))
+                    elif event.type == pygame.MOUSEWHEEL and self.active_tab == "analysis" and not self.modal_open and not self.settings_open:
+                        self._handle_analysis_mousewheel(event.y)
                     elif event.type == pygame.MOUSEMOTION:
                         self.mouse_pos = self._fit_window_position(event.pos, screen, pygame)
                         if self.dragging_slider is not None:
                             if pygame.mouse.get_pressed()[0]:
-                                self._update_slider_from_mouse(self.mouse_pos[0])
+                                self._update_slider_from_mouse(self.mouse_pos[0], self.mouse_pos[1])
                             else:
                                 self.dragging_slider = None
                     elif event.type == pygame.KEYDOWN:
@@ -362,6 +372,7 @@ class ChessPygameApp:
                             screen = self._leave_fullscreen(pygame)
                 self._tick_clocks()
                 self._poll_ai()
+                self._poll_analysis()
                 if screen.get_width() > 4 and screen.get_height() > 4:
                     self._draw(canvas, pygame)
                     screen.fill((0, 0, 0))
@@ -370,7 +381,10 @@ class ChessPygameApp:
                     pygame.display.flip()
                 clock.tick(60)
         finally:
+            self.analysis_scan_stop.set()
             self.executor.shutdown(wait=False, cancel_futures=True)
+            if hasattr(self, "analysis_executor"):
+                self.analysis_executor.shutdown(wait=False, cancel_futures=True)
             import pygame as pg
             pg.quit()
 
@@ -599,6 +613,7 @@ class ChessPygameApp:
         self.env = ChessEnv()
         self.records.clear()
         self.replay_index = 0
+        self.move_history_scroll = 0
         self.selected_square = None
         self.ai_future = None
         self.modal_open = False
@@ -630,6 +645,18 @@ class ChessPygameApp:
             else self.records[self.replay_index - 1].snapshot.clone()
         )
         self.selected_square = None
+        total_rows = (len(self.records) + 1) // 2
+        max_scroll = max(0, total_rows - 7)
+        if self.replay_index == 0:
+            self.move_history_scroll = 0
+        else:
+            target_row = (self.replay_index - 1) // 2
+            if target_row < self.move_history_scroll:
+                self.move_history_scroll = target_row
+            elif target_row >= self.move_history_scroll + 7:
+                self.move_history_scroll = min(max_scroll, target_row - 6)
+            else:
+                self.move_history_scroll = min(max_scroll, self.move_history_scroll)
 
     def _side_to_move(self) -> str:
         fen = self.env.render("fen")
@@ -712,6 +739,8 @@ class ChessPygameApp:
                 else:
                     self.modal_open = False
             return True
+        if self.active_tab == "analysis":
+            return self._handle_analysis_key(key, pygame)
         if key == pygame.K_n:
             self._new_game()
         elif key == pygame.K_f:
@@ -789,10 +818,13 @@ class ChessPygameApp:
                     self.modal_dropdown_open = None
                     self.lab_dropdown_open = None
                 return
-            if 12 <= x <= 230 and 6 <= y <= 38:
+            if 12 <= x <= 210 and 6 <= y <= 38:
                 self.settings_open = False
                 self.active_tab = "play"
-            elif 240 <= x <= 480 and 6 <= y <= 38:
+            elif 220 <= x <= 430 and 6 <= y <= 38:
+                self.settings_open = False
+                self._enter_analysis_tab()
+            elif 440 <= x <= 680 and 6 <= y <= 38:
                 self.settings_open = False
                 if not self.lab_tab_locked:
                     self.active_tab = "lab"
@@ -804,6 +836,9 @@ class ChessPygameApp:
             return
         if self.modal_open:
             self._handle_modal_click(x, y, pygame_mod)
+            return
+        if self.active_tab == "analysis":
+            self._handle_analysis_click(x, y, pygame_mod)
             return
         if self.active_tab == "lab":
             self._handle_lab_click(x, y)
@@ -840,7 +875,14 @@ class ChessPygameApp:
             return True
         return True
 
-    def _update_slider_from_mouse(self, mouse_x: int) -> None:
+    def _update_slider_from_mouse(self, mouse_x: int, mouse_y: int = 0) -> None:
+        if self.dragging_slider == "move_history_scroll":
+            total_rows = (len(self.records) + 1) // 2
+            max_scroll = max(0, total_rows - 7)
+            if max_scroll > 0:
+                ratio = max(0.0, min(1.0, (mouse_y - 476) / 168.0))
+                self.move_history_scroll = round(ratio * max_scroll)
+            return
         if self.dragging_slider == "left_time":
             ratio = max(0.0, min(1.0, (mouse_x - 24) / 222.0))
             idx = round(ratio * (len(self.TIME_STEPS) - 1))
@@ -886,6 +928,22 @@ class ChessPygameApp:
             else:
                 idx = round(ratio * (len(self.WORKLOAD_STEPS) - 1))
                 self.lab_workload = self.WORKLOAD_STEPS[idx]
+        elif self.dragging_slider == "analysis_time":
+            ratio = max(0.0, min(1.0, (mouse_x - 24) / 222.0))
+            idx = round(ratio * (len(self.TIME_STEPS) - 1))
+            self.analysis_time_limit = self.TIME_STEPS[idx]
+            self.analysis_budget_mode = "time"
+        elif self.dragging_slider == "analysis_workload":
+            ratio = max(0.0, min(1.0, (mouse_x - 24) / 222.0))
+            idx = round(ratio * (len(self.WORKLOAD_STEPS) - 1))
+            self.analysis_workload = self.WORKLOAD_STEPS[idx]
+            self.analysis_budget_mode = "workload"
+        elif self.dragging_slider == "analysis_history_scroll":
+            total_rows = (len(self.analysis_records) + 1) // 2
+            max_scroll = max(0, total_rows - 8)
+            if max_scroll > 0:
+                ratio = max(0.0, min(1.0, (mouse_y - 458) / 186.0))
+                self.analysis_history_scroll = round(ratio * max_scroll)
 
     def _handle_left_click(self, x: int, y: int, pygame: Any = None) -> None:
         if 84 <= y <= 124:
@@ -978,6 +1036,29 @@ class ChessPygameApp:
             self.promotion_pending = None
 
     def _handle_right_click(self, x: int, y: int) -> None:
+        # x is relative to right sidebar (0..340 -> screen_x 940..1280)
+        # y is relative to below TAB_HEIGHT (0..716 -> screen_y 44..760)
+        if 424 <= y <= 608 and 12 <= x <= 328:
+            total_rows = (len(self.records) + 1) // 2
+            max_scroll = max(0, total_rows - 7)
+            # Click/drag on scrollbar on the right edge of MOVE HISTORY card
+            if x >= 310 and max_scroll > 0:
+                self.dragging_slider = "move_history_scroll"
+                self._update_slider_from_mouse(x + 940, y + self.TAB_HEIGHT)
+                return
+            # Click on a move row to jump replay to that move
+            row_offset = (y - 431) // 23
+            if 0 <= row_offset < 7:
+                turn_idx = self.move_history_scroll + row_offset
+                if 0 <= turn_idx < total_rows:
+                    white_ply = turn_idx * 2 + 1
+                    black_ply = turn_idx * 2 + 2
+                    if x >= 150 and black_ply <= len(self.records):
+                        self._restore_index(black_ply)
+                    elif white_ply <= len(self.records):
+                        self._restore_index(white_ply)
+            return
+
         replay_y = 631
         if replay_y <= y <= replay_y + 34:
             index = (x - 12) // 64
@@ -1311,6 +1392,8 @@ class ChessPygameApp:
             MoveRecord(action, san, self.env.clone(), time.perf_counter() - started)
         )
         self.replay_index = len(self.records)
+        total_rows = (len(self.records) + 1) // 2
+        self.move_history_scroll = max(0, total_rows - 7)
         self.selected_square = None
         self.message = self._status_text()
         if self.env.is_terminal():
@@ -1644,6 +1727,33 @@ class ChessPygameApp:
             root.withdraw()
             root.attributes("-topmost", True)
             selected = filedialog.askopenfilename(title=title, filetypes=filetypes)
+            root.destroy()
+            if selected:
+                return Path(selected)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _browse_save_file(
+        title: str,
+        defaultextension: str,
+        initialfile: str,
+        filetypes: list[tuple[str, str]],
+    ) -> Optional[Path]:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.asksaveasfilename(
+                title=title,
+                defaultextension=defaultextension,
+                initialfile=initialfile,
+                filetypes=filetypes,
+            )
             root.destroy()
             if selected:
                 return Path(selected)
@@ -2059,6 +2169,8 @@ class ChessPygameApp:
         self._draw_tabs(screen, pygame)
         if self.active_tab == "play":
             self._draw_play_tab(screen, pygame)
+        elif self.active_tab == "analysis":
+            self._draw_analysis_tab(screen, pygame)
         else:
             self._draw_lab_tab(screen, pygame)
         if self.modal_open:
@@ -2070,12 +2182,13 @@ class ChessPygameApp:
         pygame.draw.rect(screen, self.TAB_BAR, pygame.Rect(0, 0, 1280, 44))
         pygame.draw.line(screen, self.BORDER, (0, 43), (1280, 43), 1)
         tabs = [
-            ("play", "play", "Play", pygame.Rect(12, 6, 218, 32)),
+            ("play", "play", "Play", pygame.Rect(12, 6, 198, 32)),
+            ("analysis", "bot", "Analysis", pygame.Rect(220, 6, 210, 32)),
             (
                 "lab",
                 "settings",
                 "Experiment (Tạm khóa)" if self.lab_tab_locked else "Experiment",
-                pygame.Rect(240, 6, 240, 32),
+                pygame.Rect(440, 6, 240, 32),
             ),
         ]
         for key, icon_name, label, rect in tabs:
@@ -2645,22 +2758,81 @@ class ChessPygameApp:
 
         y = 445
         screen.blit(font.render("MOVE HISTORY (SAN)", True, self.MUTED), (960, y))
-        y = 475
-        history = []
-        for i in range(0, len(self.records), 2):
-            item = f"{i // 2 + 1}. {self.records[i].san}"
-            if i + 1 < len(self.records):
-                item += f"  {self.records[i + 1].san}"
-            history.append(item)
-        pygame.draw.rect(screen, self.CARD_DARK, pygame.Rect(952, 468, 316, 184), border_radius=9)
-        pygame.draw.rect(screen, self.BORDER, pygame.Rect(952, 468, 316, 184), 1, border_radius=9)
+        total_rows = (len(self.records) + 1) // 2
+        visible_rows = 7
+        max_scroll = max(0, total_rows - visible_rows)
+        self.move_history_scroll = max(0, min(max_scroll, self.move_history_scroll))
+
+        if total_rows > 0:
+            count_lbl = small.render(f"{self.replay_index}/{len(self.records)} plies", True, self.MUTED)
+            screen.blit(count_lbl, (1264 - count_lbl.get_width(), 447))
+
+        hist_card = pygame.Rect(952, 468, 316, 184)
+        pygame.draw.rect(screen, self.CARD_DARK, hist_card, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, hist_card, 1, border_radius=9)
+
         y = 480
-        for index, line in enumerate(history[-7:]):
-            row = pygame.Rect(960, y - 5, 300, 22)
-            if index % 2 == 0:
+        row_w = 286 if total_rows > visible_rows else 300
+        for vis_idx in range(visible_rows):
+            turn_idx = self.move_history_scroll + vis_idx
+            if turn_idx >= total_rows:
+                break
+            white_idx = turn_idx * 2
+            black_idx = white_idx + 1
+            row = pygame.Rect(960, y - 5, row_w, 22)
+            if turn_idx % 2 == 0:
                 pygame.draw.rect(screen, self.SURFACE, row, border_radius=5)
-            screen.blit(mono.render(line, True, self.TEXT), (968, y))
+
+            num_str = f"{turn_idx + 1}."
+            screen.blit(mono.render(num_str, True, self.MUTED), (968, y))
+
+            # Nước đi của Trắng
+            w_san = self.records[white_idx].san
+            w_active = self.replay_index == white_idx + 1
+            w_rect = pygame.Rect(1006, y - 4, 82, 20)
+            if w_active:
+                pygame.draw.rect(screen, self.SELECTED_BG, w_rect, border_radius=4)
+                pygame.draw.rect(screen, self.ACCENT, w_rect, 1, border_radius=4)
+            screen.blit(
+                mono.render(w_san, True, self.ACCENT if w_active else self.TEXT),
+                (1012, y),
+            )
+
+            # Nước đi của Đen (nếu có)
+            if black_idx < len(self.records):
+                b_san = self.records[black_idx].san
+                b_active = self.replay_index == black_idx + 1
+                b_rect = pygame.Rect(1094, y - 4, 82, 20)
+                if b_active:
+                    pygame.draw.rect(screen, self.SELECTED_BG, b_rect, border_radius=4)
+                    pygame.draw.rect(screen, self.ACCENT, b_rect, 1, border_radius=4)
+                screen.blit(
+                    mono.render(b_san, True, self.ACCENT if b_active else self.TEXT),
+                    (1100, y),
+                )
             y += 23
+
+        # Thanh cuộn dọc (Scrollbar) bên phải khung MOVE HISTORY
+        sb_track = pygame.Rect(1254, 476, 8, 168)
+        pygame.draw.rect(screen, self.CLOCK_BG, sb_track, border_radius=4)
+        if total_rows > visible_rows:
+            thumb_h = max(24, int(sb_track.height * (visible_rows / float(total_rows))))
+            thumb_y = sb_track.y + int(
+                (sb_track.height - thumb_h) * (self.move_history_scroll / float(max(1, max_scroll)))
+            )
+            pygame.draw.rect(
+                screen,
+                self.ACCENT,
+                pygame.Rect(sb_track.x, thumb_y, sb_track.width, thumb_h),
+                border_radius=4,
+            )
+        else:
+            pygame.draw.rect(
+                screen,
+                self.PANEL_3,
+                sb_track,
+                border_radius=4,
+            )
 
         replay_y = 675
         pause_label = "▶" if self.paused else "||"
@@ -3928,6 +4100,3098 @@ class ChessPygameApp:
             self._append_lab_log(f"Lỗi thực nghiệm: {exc}")
         finally:
             self.lab_running = False
+
+    # =========================================================================
+    # TAB ANALYSIS: PHÂN TÍCH VÁN ĐẤU & ĐỀ XUẤT NƯỚC ĐI BẰNG ĐA AI AGENT
+    # =========================================================================
+
+    def _init_analysis_state(self) -> None:
+        from collections import OrderedDict
+        import chess
+
+        self.analysis_source_mode = "play"  # "play" (mặc định) hoặc "upload"
+        self.analysis_initial_fen = chess.STARTING_FEN
+        self.analysis_env = ChessEnv(self.analysis_initial_fen)
+        self.analysis_records: list[MoveRecord] = []
+        self.analysis_base_records: list[MoveRecord] = []
+        self.analysis_is_what_if = False
+        self.analysis_index = 0
+        self.analysis_history_scroll = 0
+        self.analysis_selected_square: Optional[int] = None
+        self.analysis_agent_id = (
+            self.agent_id if self.agent_id in list_full_board_agents() else "level3"
+        )
+        self.analysis_agent_cache: dict[str, Any] = {}
+        self._analysis_agent_locks: dict[str, threading.Lock] = {}
+        self._analysis_cache_lock = threading.Lock()
+        self.analysis_executor = ThreadPoolExecutor(max_workers=2)
+        self._analysis_req_id = 0
+        self.analysis_budget_mode = "time" if self.time_limit is not None else "workload"
+        self.analysis_time_limit = float(self.time_limit if self.time_limit is not None else 1.0)
+        self.analysis_workload = int(self.max_workload if self.max_workload is not None else 400)
+        self.analysis_dropdown_open: Optional[str] = None  # "agent" hoặc "game"
+        self.analysis_dropdown_scroll = 0
+        self.analysis_auto_analyze = True
+        self.analysis_future: Optional[Future[Any]] = None
+        self.analysis_future_key: Optional[tuple[Any, ...]] = None
+        self.analysis_multi_future: Optional[Future[Any]] = None
+        self.analysis_scan_running = False
+        self.analysis_scan_progress = 0.0
+        self.analysis_scan_stop = threading.Event()
+        self.analysis_cache: "OrderedDict[tuple[str, str, str, float], dict[str, Any]]" = OrderedDict()
+        self._analysis_cache_max = 256
+        self.analysis_multi_results: dict[str, list[dict[str, Any]]] = {}
+        self.analysis_ply_evals: dict[int, float] = {0: 0.0}  # ply -> white perspective pawns [-10..+10]
+        self.analysis_move_grades: dict[int, dict[str, Any]] = {}  # ply (1..N) -> classification info
+        self.analysis_grade_source = "1-ply"
+        self.analysis_loaded_games: list[dict[str, Any]] = []
+        self.analysis_selected_game_idx = 0
+        self.analysis_source_title = "Ván đấu từ Tab Play"
+        self.analysis_headers: dict[str, str] = {
+            "White": "Trắng",
+            "Black": "Đen",
+            "Result": "*",
+            "Event": "Tab Play",
+        }
+        self.analysis_status = "Sẵn sàng phân tích"
+        self.analysis_right_view = "single"  # "single" (Chi tiết Agent) hoặc "multi" (Hội đồng AI)
+
+        # Trạng thái chế độ "Mô phỏng tư duy AI" (Sub-mode ngay trong Tab Analysis)
+        self.analysis_submode = "review"  # "review" (Phân tích ván đấu) | "thinking" (Mô phỏng tư duy AI)
+        self.thinking_trace: Optional[Any] = None
+        self.thinking_trace_cache: dict[tuple[str, str], Any] = {}
+        self.thinking_future: Optional[Future[Any]] = None
+        self.thinking_future_key: Optional[tuple[Any, ...]] = None
+        self.thinking_step_idx = 0
+        self.thinking_playing = False
+        self.thinking_speed = 1.0  # 0.5x, 1.0x, 2.0x, 4.0x
+        self.thinking_last_tick = time.perf_counter()
+        self.thinking_dropdown_open = False
+        self.thinking_dropdown_scroll = 0
+        self.thinking_pv_preview_plies = 0  # 0 = bàn gốc, 1..3 = xem trước thế cờ tưởng tượng theo PV
+        self.thinking_status = "Sẵn sàng mô phỏng tư duy AI"
+
+    def _get_analysis_agent_lock(self, agent_id: str) -> threading.Lock:
+        with self._analysis_cache_lock:
+            if agent_id not in self._analysis_agent_locks:
+                self._analysis_agent_locks[agent_id] = threading.Lock()
+            return self._analysis_agent_locks[agent_id]
+
+    def _put_analysis_cache(self, key: tuple[str, str, str, float], value: dict[str, Any]) -> None:
+        with self._analysis_cache_lock:
+            if key in self.analysis_cache:
+                self.analysis_cache.move_to_end(key)
+            self.analysis_cache[key] = value
+            while len(self.analysis_cache) > self._analysis_cache_max:
+                self.analysis_cache.popitem(last=False)
+
+    def _get_analysis_agent(self, agent_id: str) -> Any:
+        with self._analysis_cache_lock:
+            if agent_id not in self.analysis_agent_cache:
+                self.analysis_agent_cache[agent_id] = create_agent(agent_id)
+            return self.analysis_agent_cache[agent_id]
+
+    def _enter_analysis_tab(self) -> None:
+        self.active_tab = "analysis"
+        self.analysis_dropdown_open = None
+        if self.analysis_source_mode == "play":
+            self._sync_analysis_from_play()
+        elif not self.analysis_records and self.records:
+            self._sync_analysis_from_play()
+        if self.analysis_auto_analyze:
+            self._trigger_position_analysis()
+        if self.analysis_submode == "thinking":
+            self._trigger_thinking_trace()
+
+    def _sync_analysis_from_play(self) -> None:
+        import chess
+
+        self.analysis_scan_stop.set()
+        self.analysis_source_mode = "play"
+        self.analysis_initial_fen = chess.STARTING_FEN
+        self.analysis_records = [
+            MoveRecord(r.action, r.san, r.snapshot.clone(), r.elapsed)
+            for r in self.records
+        ]
+        self.analysis_base_records = [
+            MoveRecord(r.action, r.san, r.snapshot.clone(), r.elapsed)
+            for r in self.records
+        ]
+        self.analysis_is_what_if = False
+        w_name = "Người chơi" if self.player_color in ("white", "both") else getattr(self.white_agent, "name", "AI")
+        b_name = "Người chơi" if self.player_color in ("black", "both") else getattr(self.black_agent, "name", "AI")
+        self.analysis_headers = {
+            "White": str(w_name),
+            "Black": str(b_name),
+            "Result": "*",
+            "Event": "Ván đấu Tab Play",
+        }
+        self.analysis_source_title = f"Tab Play ({len(self.analysis_records)} plies)"
+        self.analysis_ply_evals = {0: 0.0}
+        self.analysis_move_grades.clear()
+        self._quick_populate_eval_curve()
+        target_idx = min(self.replay_index, len(self.analysis_records))
+        self._set_analysis_index(target_idx, auto_run=self.analysis_auto_analyze)
+        self.analysis_status = f"Đã đồng bộ {len(self.analysis_records)} nước đi từ Tab Play"
+
+    def _quick_populate_eval_curve(self) -> None:
+        """Tính ngay đường cong lượng giá và phân loại chất lượng cho toàn bộ nước đi ngay khi mở Tab Analysis."""
+        from chess_ai.core.evaluation import MATE_VALUE, evaluate_board
+        import chess
+
+        self.analysis_ply_evals = {0: 0.0}
+        self.analysis_move_grades.clear()
+        self.analysis_grade_source = "Nhanh 1-ply"
+        try:
+            b0 = chess.Board(self.analysis_initial_fen)
+            s0 = float(evaluate_board(b0))
+            w_cp0 = s0 if b0.turn == chess.WHITE else -s0
+            self.analysis_ply_evals[0] = max(-10.0, min(10.0, w_cp0 / 100.0))
+
+            use_1ply_best = len(self.analysis_records) <= 100
+            prev_board = b0.copy(stack=False)
+
+            for idx, rec in enumerate(self.analysis_records, start=1):
+                b_after = rec.snapshot.board
+                sc_after = float(evaluate_board(b_after))
+                w_cp_after = sc_after if b_after.turn == chess.WHITE else -sc_after
+                self.analysis_ply_evals[idx] = max(-10.0, min(10.0, w_cp_after / 100.0))
+
+                played_mv = rec.action
+                played_uci = played_mv.uci()
+                mover_is_white = prev_board.turn == chess.WHITE
+
+                if use_1ply_best:
+                    best_mv = played_mv
+                    best_score = -float("inf")
+                    played_score = -sc_after if not b_after.is_checkmate() else float(MATE_VALUE)
+                    tmp_b = prev_board.copy(stack=False)
+                    for cand in tmp_b.legal_moves:
+                        tmp_b.push(cand)
+                        if tmp_b.is_checkmate():
+                            c_sc = float(MATE_VALUE)
+                        elif tmp_b.is_stalemate() or tmp_b.is_insufficient_material():
+                            c_sc = 0.0
+                        else:
+                            c_sc = -float(evaluate_board(tmp_b))
+                        tmp_b.pop()
+                        if c_sc > best_score:
+                            best_score = c_sc
+                            best_mv = cand
+                    best_uci = best_mv.uci()
+                    best_san = prev_board.san(best_mv) if best_mv in prev_board.legal_moves else best_uci
+                    pawns_lost = 0.0 if played_uci == best_uci else max(0.0, (best_score - played_score) / 100.0)
+                else:
+                    prev_w = self.analysis_ply_evals.get(idx - 1, 0.0)
+                    curr_w = self.analysis_ply_evals.get(idx, 0.0)
+                    delta = (prev_w - curr_w) if mover_is_white else (curr_w - prev_w)
+                    pawns_lost = max(0.0, delta)
+                    best_uci = played_uci if pawns_lost <= 0.08 else ""
+                    best_san = rec.san
+
+                cls_label, cls_badge, cls_color = self._classify_move_delta(
+                    played_uci, best_uci, pawns_lost
+                )
+                self.analysis_move_grades[idx] = {
+                    "played_san": rec.san,
+                    "played_uci": played_uci,
+                    "best_san": best_san,
+                    "best_uci": best_uci,
+                    "pawns_lost": pawns_lost,
+                    "label": cls_label,
+                    "badge": cls_badge,
+                    "color": cls_color,
+                    "mover_is_white": mover_is_white,
+                }
+                prev_board = b_after.copy(stack=False)
+        except Exception:
+            pass
+
+    def _set_analysis_index(self, index: int, auto_run: bool = True) -> None:
+        self.analysis_index = max(0, min(index, len(self.analysis_records)))
+        if self.analysis_index == 0:
+            self.analysis_env = ChessEnv(self.analysis_initial_fen)
+        else:
+            self.analysis_env = self.analysis_records[self.analysis_index - 1].snapshot.clone()
+        self.analysis_selected_square = None
+        total_rows = (len(self.analysis_records) + 1) // 2
+        visible_rows = 8
+        max_scroll = max(0, total_rows - visible_rows)
+        if self.analysis_index == 0:
+            self.analysis_history_scroll = 0
+        else:
+            target_row = (self.analysis_index - 1) // 2
+            if target_row < self.analysis_history_scroll:
+                self.analysis_history_scroll = target_row
+            elif target_row >= self.analysis_history_scroll + visible_rows:
+                self.analysis_history_scroll = min(max_scroll, target_row - (visible_rows - 1))
+            else:
+                self.analysis_history_scroll = min(max_scroll, self.analysis_history_scroll)
+        if auto_run and self.active_tab == "analysis":
+            self._trigger_position_analysis()
+
+    @staticmethod
+    def _normalize_agent_eval_to_white_pawns(
+        raw_eval: float, agent_name: str, turn_is_white: bool
+    ) -> tuple[float, str, str, float]:
+        """
+        Chuẩn hóa điểm lượng giá của bất kỳ Agent nào về:
+        - white_pawns: Điểm quy đổi theo góc nhìn bên Trắng [-10.0, +10.0]
+        - display_str: Chuỗi hiển thị (+1.25, -0.40, +M3...)
+        - unit_label: Nhãn đơn vị
+        - win_prob_white: Xác suất thắng của Trắng [0..100%]
+        """
+        sign = 1.0 if turn_is_white else -1.0
+        is_unit_scale = any(k in agent_name for k in ("MCTS", "PUCT", "Supervised", "AlphaZero"))
+        if abs(raw_eval) >= 19000.0:
+            mate_plies = max(1, int(round(20000.0 - abs(raw_eval))))
+            mate_moves = (mate_plies + 1) // 2
+            white_raw = raw_eval * sign
+            display_str = f"+M{mate_moves}" if white_raw > 0 else f"-M{mate_moves}"
+            white_pawns = 10.0 if white_raw > 0 else -10.0
+            win_prob_white = 99.9 if white_raw > 0 else 0.1
+            return white_pawns, display_str, "MATE IN N", win_prob_white
+        if is_unit_scale:
+            q_side = max(-1.0, min(1.0, raw_eval))
+            q_white = q_side * sign
+            white_pawns = max(-10.0, min(10.0, q_white * 6.0))
+            display_str = f"{q_white:+.2f}"
+            win_prob_white = 50.0 + 50.0 * q_white
+            return white_pawns, display_str, "Q-VALUE (WHITE)", win_prob_white
+        cp_white = raw_eval * sign
+        white_pawns = max(-10.0, min(10.0, cp_white / 100.0))
+        display_str = f"{cp_white / 100.0:+.2f}"
+        win_prob_white = 50.0 + 50.0 * (cp_white / (abs(cp_white) + 250.0))
+        return white_pawns, display_str, "PAWNS (WHITE)", win_prob_white
+
+    @staticmethod
+    def _classify_move_delta(
+        played_uci: str,
+        best_uci: str,
+        pawns_lost: float,
+    ) -> tuple[str, str, tuple[int, int, int]]:
+        """Phân loại chất lượng nước đi dựa trên độ suy giảm lợi thế (Pawns lost)."""
+        if played_uci == best_uci or pawns_lost <= 0.08:
+            return "Best Move", "!!", (74, 222, 128)
+        if pawns_lost <= 0.25:
+            return "Excellent", "!", (56, 189, 248)
+        if pawns_lost <= 0.55:
+            return "Good", "+", (163, 230, 53)
+        if pawns_lost <= 1.10:
+            return "Inaccuracy", "?!", (250, 204, 21)
+        if pawns_lost <= 2.20:
+            return "Mistake", "?", (249, 115, 22)
+        return "Blunder", "??", (239, 68, 68)
+
+    def _current_analysis_cache_key(self, fen: Optional[str] = None, agent_id: Optional[str] = None) -> tuple[str, str, str, float]:
+        f_str = fen if fen is not None else str(self.analysis_env.render("fen"))
+        aid = agent_id if agent_id is not None else self.analysis_agent_id
+        b_val = float(self.analysis_time_limit if self.analysis_budget_mode == "time" else self.analysis_workload)
+        return (f_str, aid, self.analysis_budget_mode, b_val)
+
+    def _evaluate_position_with_agent(
+        self,
+        fen: str,
+        agent_id: str,
+        budget_mode: str,
+        time_limit: float,
+        workload: int,
+        played_move_action: Optional[Any] = None,
+        collect_trace: bool = False,
+    ) -> dict[str, Any]:
+        import chess
+        from chess_ai.core.evaluation import evaluate_board
+        from chess_ai.ui.reasoning_tracer import run_agent_analysis_with_trace
+
+        env = ChessEnv(fen)
+        if env.is_terminal():
+            res = env.result() or 0.0
+            _, _, _, term_trace = run_agent_analysis_with_trace(
+                fen=fen,
+                agent_id=agent_id,
+                agent=self._get_analysis_agent(agent_id),
+                collect_trace=collect_trace,
+            )
+            return {
+                "fen": fen,
+                "agent_id": agent_id,
+                "agent_name": agent_id,
+                "best_move": None,
+                "best_uci": "-",
+                "best_san": "Kết thúc",
+                "white_pawns": res * 10.0,
+                "display_eval": "1-0" if res > 0 else ("0-1" if res < 0 else "½-½"),
+                "unit_label": "TERMINAL",
+                "win_prob_white": 100.0 if res > 0 else (0.0 if res < 0 else 50.0),
+                "depth": 0,
+                "nodes": 0,
+                "simulations": 0,
+                "tt_hits": 0,
+                "latency_ms": 0.0,
+                "top_candidates": [],
+                "reasoning_trace": term_trace,
+            }
+
+        agent = self._get_analysis_agent(agent_id)
+        agent_lock = self._get_analysis_agent_lock(agent_id)
+        t_lim = time_limit if budget_mode == "time" else None
+        w_lim = workload if budget_mode == "workload" else None
+        started = time.perf_counter()
+        with agent_lock:
+            best_move, stats, top_candidates, trace = run_agent_analysis_with_trace(
+                fen=fen,
+                agent_id=agent_id,
+                agent=agent,
+                time_limit=t_lim,
+                max_workload=w_lim,
+                collect_trace=collect_trace,
+            )
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        raw_eval = float(stats.get("eval", 0.0))
+        if "eval" not in stats:
+            raw_eval = float(evaluate_board(env.board))
+        turn_is_white = env.board.turn == chess.WHITE
+        best_san = env.san(best_move) if best_move is not None else "-"
+        best_uci = best_move.uci() if best_move is not None else "-"
+        white_pawns, display_eval, unit_label, win_prob_white = self._normalize_agent_eval_to_white_pawns(
+            raw_eval, getattr(agent, "name", agent_id), turn_is_white
+        )
+
+        if not top_candidates:
+            top_candidates = [(best_san, best_uci, display_eval)]
+
+        result_dict: dict[str, Any] = {
+            "fen": fen,
+            "agent_id": agent_id,
+            "agent_name": getattr(agent, "name", agent_id),
+            "best_move": best_move,
+            "best_uci": best_uci,
+            "best_san": best_san,
+            "white_pawns": white_pawns,
+            "display_eval": display_eval,
+            "unit_label": unit_label,
+            "win_prob_white": win_prob_white,
+            "depth": int(stats.get("depth", 0)),
+            "nodes": int(stats.get("nodes", 0)),
+            "simulations": int(stats.get("simulations", 0)),
+            "tt_hits": int(stats.get("tt_hits", 0)),
+            "top_policy_prob": float(stats.get("top_policy_prob", 0.0)),
+            "latency_ms": elapsed_ms,
+            "top_candidates": top_candidates,
+            "turn_is_white": turn_is_white,
+            "reasoning_trace": trace,
+        }
+
+        # Đánh giá nước đi thực tế bằng chính điểm lượng giá của Agent (tránh sai lệch 1-ply tĩnh khi gặp đòn thí quân)
+        if played_move_action is not None and best_move is not None:
+            try:
+                played_uci = played_move_action.uci()
+                played_san = env.san(played_move_action)
+                if played_uci == best_uci:
+                    pawns_lost = 0.0
+                else:
+                    after_env = env.clone()
+                    after_env.step(played_move_action)
+                    if after_env.is_terminal():
+                        term_res = after_env.result() or 0.0
+                        after_white_pawns = term_res * 10.0
+                    else:
+                        with agent_lock:
+                            _, st_after, _, _ = run_agent_analysis_with_trace(
+                                fen=str(after_env.render("fen")),
+                                agent_id=agent_id,
+                                agent=agent,
+                                time_limit=min(0.25, t_lim) if t_lim is not None else None,
+                                max_workload=min(200, w_lim) if w_lim is not None else None,
+                                collect_trace=False,
+                            )
+                        raw_after = float(st_after.get("eval", 0.0))
+                        if "eval" not in st_after:
+                            raw_after = float(evaluate_board(after_env.board))
+                        after_white_pawns, _, _, _ = self._normalize_agent_eval_to_white_pawns(
+                            raw_after,
+                            getattr(agent, "name", agent_id),
+                            after_env.board.turn == chess.WHITE,
+                        )
+                    delta = (
+                        (white_pawns - after_white_pawns)
+                        if turn_is_white
+                        else (after_white_pawns - white_pawns)
+                    )
+                    pawns_lost = max(0.0, delta)
+                cls_label, cls_badge, cls_color = self._classify_move_delta(
+                    played_uci, best_uci, pawns_lost
+                )
+                result_dict["played_grade"] = {
+                    "played_san": played_san,
+                    "played_uci": played_uci,
+                    "best_san": best_san,
+                    "best_uci": best_uci,
+                    "pawns_lost": pawns_lost,
+                    "label": cls_label,
+                    "badge": cls_badge,
+                    "color": cls_color,
+                    "mover_is_white": turn_is_white,
+                }
+            except Exception:
+                pass
+
+        return result_dict
+
+    def _trigger_position_analysis(self, force: bool = False) -> None:
+        fen = str(self.analysis_env.render("fen"))
+        key = self._current_analysis_cache_key(fen)
+        if not force and key in self.analysis_cache:
+            cached = self.analysis_cache[key]
+            self.analysis_ply_evals[self.analysis_index] = float(cached.get("white_pawns", 0.0))
+            self.analysis_status = f"Đã có sẵn kết quả từ {cached.get('agent_name')}"
+            return
+        if self.analysis_future is not None and not self.analysis_future.done():
+            if self.analysis_future_key == key and not force:
+                return
+        idx_at_submit = self.analysis_index
+        agent_id = self.analysis_agent_id
+        b_mode = self.analysis_budget_mode
+        t_lim = self.analysis_time_limit
+        w_lim = self.analysis_workload
+        self._analysis_req_id += 1
+        req_id = self._analysis_req_id
+        self.analysis_status = f"Agent {agent_id.upper()} đang phân tích thế cờ..."
+        self.analysis_future_key = key
+        self._analysis_submitted_req_id = req_id
+        self.analysis_future = self.analysis_executor.submit(
+            self._evaluate_position_with_agent,
+            fen,
+            agent_id,
+            b_mode,
+            t_lim,
+            w_lim,
+            None,
+            True,
+        )
+        self._analysis_submitted_ply = idx_at_submit
+
+    def _trigger_multi_agent_comparison(self) -> None:
+        if self.analysis_multi_future is not None and not self.analysis_multi_future.done():
+            return
+        fen = str(self.analysis_env.render("fen"))
+        b_mode = self.analysis_budget_mode
+        t_lim = min(1.5, self.analysis_time_limit)
+        w_lim = min(800, self.analysis_workload)
+        self.analysis_right_view = "multi"
+        self.analysis_status = "Hội đồng AI (L2, L3, L4, L5, L7, L8) đang phân tích..."
+
+        def _run_council() -> tuple[str, list[dict[str, Any]]]:
+            council_ids = [
+                aid for aid in ("level2", "level3", "level4", "level5", "level7", "level8")
+                if aid in list_full_board_agents()
+            ]
+            rows: list[dict[str, Any]] = []
+            for aid in council_ids:
+                try:
+                    res = self._evaluate_position_with_agent(fen, aid, b_mode, t_lim, w_lim, None, False)
+                    rows.append(res)
+                except Exception:
+                    continue
+            return fen, rows
+
+        self.analysis_multi_future = self.analysis_executor.submit(_run_council)
+
+    def _trigger_full_game_scan(self) -> None:
+        if self.analysis_scan_running:
+            self.analysis_scan_stop.set()
+            self.analysis_status = "Đã dừng quét toàn ván"
+            return
+        if not self.analysis_records:
+            self.analysis_status = "Chưa có nước đi nào để quét"
+            return
+        self.analysis_scan_running = True
+        self.analysis_scan_progress = 0.0
+        self.analysis_scan_stop.clear()
+        records_snap = list(self.analysis_records)
+        init_fen = self.analysis_initial_fen
+        agent_id = self.analysis_agent_id
+        b_mode = self.analysis_budget_mode
+        t_lim = min(1.0, self.analysis_time_limit)
+        w_lim = min(400, self.analysis_workload)
+
+        def _scan_worker() -> None:
+            import chess
+
+            try:
+                total = len(records_snap)
+                # Quét đủ 0..total thế cờ bằng chính Agent đang chọn -> tính pawns_lost từ chính Eval của Agent!
+                pos_results: list[dict[str, Any]] = []
+                for ply_idx in range(total + 1):
+                    if self.analysis_scan_stop.is_set():
+                        break
+                    fen_k = (
+                        init_fen
+                        if ply_idx == 0
+                        else str(records_snap[ply_idx - 1].snapshot.render("fen"))
+                    )
+                    self.analysis_status = f"Đang quét thế cờ {ply_idx}/{total} bằng {agent_id.upper()}..."
+                    res = self._evaluate_position_with_agent(
+                        fen_k, agent_id, b_mode, t_lim, w_lim, None, False
+                    )
+                    key = (
+                        fen_k,
+                        agent_id,
+                        b_mode,
+                        float(self.analysis_time_limit if b_mode == "time" else self.analysis_workload),
+                    )
+                    self._put_analysis_cache(key, res)
+                    self.analysis_ply_evals[ply_idx] = float(res.get("white_pawns", 0.0))
+                    pos_results.append(res)
+
+                    # Ngay khi có cả thế cờ trước (ply_idx - 1) và thế cờ sau (ply_idx), chấm điểm chính nước vừa đi!
+                    if ply_idx >= 1:
+                        prev_res = pos_results[ply_idx - 1]
+                        rec = records_snap[ply_idx - 1]
+                        played_uci = rec.action.uci()
+                        best_uci = str(prev_res.get("best_uci", ""))
+                        best_san = str(prev_res.get("best_san", rec.san))
+                        mover_is_white = bool(prev_res.get("turn_is_white", True))
+                        ev_before = float(prev_res.get("white_pawns", 0.0))
+                        ev_after = float(res.get("white_pawns", 0.0))
+                        if played_uci == best_uci:
+                            pawns_lost = 0.0
+                        else:
+                            delta = (ev_before - ev_after) if mover_is_white else (ev_after - ev_before)
+                            pawns_lost = max(0.0, delta)
+                        cls_label, cls_badge, cls_color = self._classify_move_delta(
+                            played_uci, best_uci, pawns_lost
+                        )
+                        self.analysis_move_grades[ply_idx] = {
+                            "played_san": rec.san,
+                            "played_uci": played_uci,
+                            "best_san": best_san,
+                            "best_uci": best_uci,
+                            "pawns_lost": pawns_lost,
+                            "label": cls_label,
+                            "badge": cls_badge,
+                            "color": cls_color,
+                            "mover_is_white": mover_is_white,
+                        }
+                    self.analysis_scan_progress = (ply_idx + 1) / float(max(1, total + 1))
+
+                if not self.analysis_scan_stop.is_set():
+                    self.analysis_grade_source = agent_id.upper()
+                    self.analysis_status = f"Hoàn tất quét {total} nước đi bằng {agent_id.upper()}!"
+            except Exception as exc:
+                self.analysis_status = f"Lỗi quét ván đấu: {exc}"
+            finally:
+                self.analysis_scan_running = False
+
+        threading.Thread(target=_scan_worker, daemon=True).start()
+
+    def _poll_analysis(self) -> None:
+        if self.analysis_future is not None and self.analysis_future.done():
+            fut, self.analysis_future = self.analysis_future, None
+            key = self.analysis_future_key
+            sub_req_id = getattr(self, "_analysis_submitted_req_id", self._analysis_req_id)
+            try:
+                res = fut.result()
+                if key is not None:
+                    self._put_analysis_cache(key, res)
+                sub_ply = getattr(self, "_analysis_submitted_ply", self.analysis_index)
+                self.analysis_ply_evals[sub_ply] = float(res.get("white_pawns", 0.0))
+                if sub_req_id == self._analysis_req_id:
+                    self.analysis_status = (
+                        f"{res.get('agent_name')} đề xuất: {res.get('best_san')} ({res.get('display_eval')})"
+                    )
+                if (
+                    self.analysis_submode == "thinking"
+                    and key == self._current_analysis_cache_key()
+                    and res.get("reasoning_trace") is not None
+                ):
+                    trace = res["reasoning_trace"]
+                    self.thinking_trace = trace
+                    self.thinking_step_idx = 0
+                    self.thinking_pv_preview_plies = 0
+                    self.thinking_playing = len(trace.steps) > 1
+                    self.thinking_last_tick = time.perf_counter()
+                    self.thinking_status = trace.summary
+            except Exception as exc:
+                self.analysis_status = f"Lỗi phân tích: {exc}"
+
+        if self.analysis_multi_future is not None and self.analysis_multi_future.done():
+            fut, self.analysis_multi_future = self.analysis_multi_future, None
+            try:
+                fen, rows = fut.result()
+                self.analysis_multi_results[fen] = rows
+                self.analysis_status = f"Đã so sánh {len(rows)} Agent trên thế cờ hiện tại"
+            except Exception as exc:
+                self.analysis_status = f"Lỗi so sánh đa Agent: {exc}"
+
+        if self.thinking_future is not None and self.thinking_future.done():
+            fut, self.thinking_future = self.thinking_future, None
+            key = self.thinking_future_key
+            try:
+                res = fut.result()
+                if isinstance(res, dict):
+                    if key is not None:
+                        self._put_analysis_cache(key, res)
+                    trace = res.get("reasoning_trace")
+                    self.analysis_status = (
+                        f"{res.get('agent_name')} đề xuất: {res.get('best_san')} ({res.get('display_eval')})"
+                    )
+                else:
+                    trace = res
+                if trace is not None:
+                    self.thinking_trace = trace
+                    self.thinking_step_idx = 0
+                    self.thinking_pv_preview_plies = 0
+                    self.thinking_playing = len(trace.steps) > 1
+                    self.thinking_last_tick = time.perf_counter()
+                    self.thinking_status = trace.summary
+            except Exception as exc:
+                self.thinking_status = f"Lỗi mô phỏng tư duy: {exc}"
+
+        # Tự động phát các bước mô phỏng khi đang bấm Play ở sub-mode "thinking"
+        if (
+            self.active_tab == "analysis"
+            and self.analysis_submode == "thinking"
+            and self.thinking_playing
+            and self.thinking_trace is not None
+            and self.thinking_trace.steps
+        ):
+            now = time.perf_counter()
+            interval = max(0.25, 1.35 / float(max(0.25, self.thinking_speed)))
+            if now - self.thinking_last_tick >= interval:
+                self.thinking_last_tick = now
+                if self.thinking_step_idx < len(self.thinking_trace.steps) - 1:
+                    self.thinking_step_idx += 1
+                    self.thinking_pv_preview_plies = 0
+                else:
+                    self.thinking_playing = False
+
+    def _load_analysis_game_entry(self, entry: dict[str, Any]) -> None:
+        import chess
+
+        self.analysis_scan_stop.set()
+        init_fen = entry.get("initial_fen") or chess.STARTING_FEN
+        try:
+            board = chess.Board(init_fen)
+        except Exception:
+            init_fen = chess.STARTING_FEN
+            board = chess.Board(init_fen)
+
+        self.analysis_initial_fen = init_fen
+        env = ChessEnv(init_fen)
+        records: list[MoveRecord] = []
+        for mv in entry.get("moves", []):
+            try:
+                action = mv if isinstance(mv, chess.Move) else chess.Move.from_uci(str(mv))
+                if action not in env.legal_actions():
+                    break
+                san = env.san(action)
+                env.step(action)
+                records.append(MoveRecord(action, san, env.clone(), 0.0))
+            except Exception:
+                break
+
+        self.analysis_records = records
+        self.analysis_base_records = [
+            MoveRecord(r.action, r.san, r.snapshot.clone(), r.elapsed) for r in records
+        ]
+        self.analysis_is_what_if = False
+        self.analysis_headers = dict(entry.get("headers", {}))
+        self.analysis_source_title = str(entry.get("title", "Ván đấu đã tải"))
+        self.analysis_ply_evals = {0: 0.0}
+        self.analysis_move_grades.clear()
+        self._quick_populate_eval_curve()
+        self._set_analysis_index(0, auto_run=self.analysis_auto_analyze)
+
+    def _parse_game_text_entries(self, raw_text: str, source_label: str = "Tệp tải lên") -> list[dict[str, Any]]:
+        """Đọc linh hoạt các chuẩn lưu trữ ván đấu: PGN (1 hoặc nhiều ván), JSONL (Arena match), FEN, EPD hoặc danh sách nước đi SAN/UCI."""
+        import chess
+        import chess.pgn
+        import io
+
+        text = raw_text.strip()
+        if not text:
+            return []
+
+        entries: list[dict[str, Any]] = []
+
+        # 1. Thử parse định dạng JSONL (mỗi dòng 1 object có opening_fen / moves_uci từ Arena)
+        first_line = text.splitlines()[0].strip()
+        if first_line.startswith("{") and first_line.endswith("}"):
+            for idx, line in enumerate(text.splitlines()):
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict) and ("moves_uci" in obj or "fen" in obj or "opening_fen" in obj):
+                        init_fen = str(obj.get("opening_fen") or obj.get("fen") or chess.STARTING_FEN)
+                        moves_uci = obj.get("moves_uci") or []
+                        w = str(obj.get("white", "White"))
+                        b = str(obj.get("black", "Black"))
+                        res = str(obj.get("result", "*"))
+                        op_id = str(obj.get("opening_id", f"Game #{idx + 1}"))
+                        entries.append(
+                            {
+                                "title": f"#{idx + 1} {w} vs {b} ({res}) · {op_id}",
+                                "initial_fen": init_fen,
+                                "moves": [chess.Move.from_uci(u) for u in moves_uci],
+                                "headers": {"White": w, "Black": b, "Result": res, "Event": source_label},
+                            }
+                        )
+                except Exception:
+                    continue
+            if entries:
+                return entries
+
+        # 2. Thử parse định dạng FEN hoặc EPD (mỗi dòng là 1 thế cờ chuẩn 6 trường hoặc EPD có bm/id)
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if lines and all("/" in ln.split()[0] and ln.split()[0].count("/") == 7 for ln in lines[:min(10, len(lines))]):
+            for idx, ln in enumerate(lines[:100]):
+                try:
+                    board, ops = chess.Board.from_epd(ln)
+                    rec_id = str(ops.get("id", f"Position #{idx + 1}"))
+                    bm_list = ops.get("bm", [])
+                    bm_str = f" (bm: {', '.join(board.san(m) for m in bm_list)})" if bm_list else ""
+                    entries.append(
+                        {
+                            "title": f"{rec_id}{bm_str}",
+                            "initial_fen": board.fen(),
+                            "moves": [],
+                            "headers": {"White": "FEN/EPD", "Black": rec_id, "Result": "*", "Event": source_label},
+                        }
+                    )
+                except Exception:
+                    try:
+                        board = chess.Board(ln)
+                        entries.append(
+                            {
+                                "title": f"FEN #{idx + 1}: {ln[:32]}...",
+                                "initial_fen": board.fen(),
+                                "moves": [],
+                                "headers": {"White": "FEN", "Black": f"#{idx + 1}", "Result": "*", "Event": source_label},
+                            }
+                        )
+                    except Exception:
+                        continue
+            if entries:
+                return entries
+
+        # 3. Parse định dạng chuẩn PGN (hỗ trợ nhiều ván trong cùng 1 tệp .pgn)
+        pgn_io = io.StringIO(text)
+        game_idx = 0
+        while game_idx < 100:
+            try:
+                game = chess.pgn.read_game(pgn_io)
+            except Exception:
+                break
+            if game is None:
+                break
+            game_idx += 1
+            headers = dict(game.headers)
+            init_fen = headers.get("FEN", chess.STARTING_FEN)
+            moves = list(game.mainline_moves())
+            if not moves and "FEN" not in headers and game_idx == 1:
+                break
+            w = headers.get("White", "White")
+            b = headers.get("Black", "Black")
+            res = headers.get("Result", "*")
+            ev = headers.get("Event", source_label)
+            entries.append(
+                {
+                    "title": f"#{game_idx} {w} vs {b} ({res}) · {len(moves)} plies",
+                    "initial_fen": init_fen,
+                    "moves": moves,
+                    "headers": {"White": w, "Black": b, "Result": res, "Event": ev},
+                }
+            )
+        return entries
+
+    def _load_analysis_from_file(self, path: Path) -> bool:
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")
+        except Exception as exc:
+            self.analysis_status = f"Không đọc được tệp: {exc}"
+            return False
+        entries = self._parse_game_text_entries(content, source_label=path.name)
+        if not entries:
+            self.analysis_status = f"Tệp '{path.name}' không chứa PGN/FEN/EPD/JSONL hợp lệ"
+            return False
+        self.analysis_source_mode = "upload"
+        self.analysis_loaded_games = entries
+        self.analysis_selected_game_idx = 0
+        self._load_analysis_game_entry(entries[0])
+        self.analysis_status = f"Đã nạp {len(entries)} ván/thế cờ từ '{path.name}'"
+        return True
+
+    def _browse_and_load_analysis_file(self) -> None:
+        chosen = self._browse_local_file(
+            "Tải ván đấu hoặc thế cờ lên để phân tích (PGN / FEN / EPD / JSONL)",
+            [
+                ("Chuẩn cờ vua (PGN, FEN, EPD, JSONL)", "*.pgn *.fen *.epd *.jsonl *.txt"),
+                ("Tệp PGN (*.pgn)", "*.pgn"),
+                ("Thế cờ FEN / EPD (*.fen;*.epd)", "*.fen *.epd"),
+                ("Nhật ký đấu giải JSONL (*.jsonl)", "*.jsonl"),
+                ("Tất cả tệp (*.*)", "*.*"),
+            ],
+        )
+        if chosen is not None:
+            self._load_analysis_from_file(chosen)
+
+    def _paste_analysis_from_clipboard(self) -> bool:
+        clip_text = ""
+        try:
+            import tkinter as tk
+
+            root = tk.Tk()
+            root.withdraw()
+            clip_text = str(root.clipboard_get())
+            root.destroy()
+        except Exception:
+            try:
+                if pygame.scrap.get_init():
+                    raw = pygame.scrap.get(pygame.SCRAP_TEXT)
+                    if raw:
+                        clip_text = raw.decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+        if not clip_text.strip():
+            self.analysis_status = "Clipboard trống hoặc không chứa văn bản PGN/FEN"
+            return False
+        entries = self._parse_game_text_entries(clip_text, source_label="Clipboard")
+        if not entries:
+            self.analysis_status = "Nội dung Clipboard không phải PGN / FEN / EPD hợp lệ"
+            return False
+        self.analysis_source_mode = "upload"
+        self.analysis_loaded_games = entries
+        self.analysis_selected_game_idx = 0
+        self._load_analysis_game_entry(entries[0])
+        self.analysis_status = f"Đã nạp ván đấu/thế cờ từ Clipboard ({len(self.analysis_records)} plies)"
+        return True
+
+    def _export_analysis_to_pgn(self, target_path: Optional[Path] = None) -> Optional[Path]:
+        from chess_ai.arena.pgn_exporter import export_game_to_pgn
+
+        if target_path is None:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            target_path = self._browse_save_file(
+                title="Chọn nơi lưu dữ liệu ván đấu (PGN / FEN / JSONL)",
+                defaultextension=".pgn",
+                initialfile=f"analyzed_game_{stamp}.pgn",
+                filetypes=[
+                    ("Chuẩn biên bản PGN (*.pgn)", "*.pgn"),
+                    ("Thế cờ hiện tại FEN (*.fen)", "*.fen"),
+                    ("Dữ liệu ván đấu JSONL (*.jsonl)", "*.jsonl"),
+                    ("Tất cả tệp (*.*)", "*.*"),
+                ],
+            )
+            if target_path is None:
+                self.analysis_status = "Đã hủy xuất dữ liệu ván đấu"
+                return None
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        suffix = target_path.suffix.lower()
+
+        if suffix == ".fen":
+            fen_text = str(self.analysis_env.render("fen"))
+            target_path.write_text(fen_text + "\n", encoding="utf-8")
+            self.analysis_status = f"Đã lưu FEN: {target_path.name}"
+            return target_path
+
+        if suffix == ".jsonl":
+            payload = {
+                "event": self.analysis_headers.get("Event", "101_TTNTNC AI Analysis"),
+                "date": time.strftime("%Y.%m.%d"),
+                "white": self.analysis_headers.get("White", "White"),
+                "black": self.analysis_headers.get("Black", "Black"),
+                "result": self.analysis_headers.get("Result", "*"),
+                "annotator": self.analysis_agent_id.upper(),
+                "opening_fen": self.analysis_initial_fen,
+                "current_fen": str(self.analysis_env.render("fen")),
+                "moves_uci": [r.action.uci() for r in self.analysis_records],
+                "moves_san": [r.san for r in self.analysis_records],
+                "ply_evals": {str(k): v for k, v in self.analysis_ply_evals.items()},
+                "move_grades": {
+                    str(k): {
+                        "played_san": g.get("played_san"),
+                        "best_san": g.get("best_san"),
+                        "label": g.get("label"),
+                        "pawns_lost": round(float(g.get("pawns_lost", 0.0)), 3),
+                    }
+                    for k, g in self.analysis_move_grades.items()
+                },
+            }
+            target_path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+            self.analysis_status = f"Đã lưu JSONL: {target_path.name}"
+            return target_path
+
+        moves = [r.action for r in self.analysis_records]
+        headers = {
+            "Event": self.analysis_headers.get("Event", "101_TTNTNC AI Analysis"),
+            "Site": "ChessPygameApp Analysis Tab",
+            "Date": time.strftime("%Y.%m.%d"),
+            "White": self.analysis_headers.get("White", "White"),
+            "Black": self.analysis_headers.get("Black", "Black"),
+            "Result": self.analysis_headers.get("Result", "*"),
+            "Annotator": self.analysis_agent_id.upper(),
+        }
+        pgn_str = export_game_to_pgn(moves=moves, headers=headers, initial_fen=self.analysis_initial_fen)
+        target_path.write_text(pgn_str, encoding="utf-8")
+        self.analysis_status = f"Đã lưu PGN: {target_path.name}"
+        return target_path
+
+    def _play_what_if_move_on_analysis_board(self, action: Any) -> None:
+        """Đi thử 1 nước trên bàn cờ Analysis (nhánh giả định What-If) và tự động gọi AI phân tích thế cờ mới."""
+        san = self.analysis_env.san(action)
+        self.analysis_env.step(action)
+        self.analysis_records = self.analysis_records[: self.analysis_index]
+        self.analysis_records.append(MoveRecord(action, san, self.analysis_env.clone(), 0.0))
+        self.analysis_is_what_if = True
+        self._quick_populate_eval_curve()
+        self._set_analysis_index(len(self.analysis_records), auto_run=self.analysis_auto_analyze)
+        self.analysis_status = f"Nhánh thử nghiệm (What-If): vừa đi {san}"
+
+    def _restore_original_analysis_line(self) -> None:
+        """Khôi phục lại mạch ván đấu gốc trước khi thử nghiệm nhánh What-If."""
+        if not self.analysis_is_what_if:
+            return
+        self.analysis_records = [
+            MoveRecord(r.action, r.san, r.snapshot.clone(), r.elapsed)
+            for r in self.analysis_base_records
+        ]
+        self.analysis_is_what_if = False
+        self._quick_populate_eval_curve()
+        self._set_analysis_index(min(self.analysis_index, len(self.analysis_records)), auto_run=self.analysis_auto_analyze)
+        self.analysis_status = "Đã khôi phục mạch ván đấu gốc"
+
+    def _handle_analysis_key(self, key: int, pygame: Any) -> bool:
+        if key == pygame.K_t:
+            if self.analysis_submode == "thinking":
+                self.analysis_submode = "review"
+                self.thinking_playing = False
+            else:
+                self._enter_thinking_submode()
+            return True
+        if self.analysis_submode == "thinking":
+            return self._handle_thinking_key(key, pygame)
+        if key == pygame.K_ESCAPE:
+            if self.analysis_dropdown_open is not None:
+                self.analysis_dropdown_open = None
+            else:
+                self.analysis_selected_square = None
+            return True
+        if key == pygame.K_LEFT:
+            self._set_analysis_index(self.analysis_index - 1)
+        elif key == pygame.K_RIGHT:
+            self._set_analysis_index(self.analysis_index + 1)
+        elif key == pygame.K_HOME:
+            self._set_analysis_index(0)
+        elif key == pygame.K_END:
+            self._set_analysis_index(len(self.analysis_records))
+        elif key == pygame.K_f:
+            self.flipped = not self.flipped
+        elif key == pygame.K_SPACE:
+            self._trigger_position_analysis(force=True)
+        elif key == pygame.K_c:
+            self._trigger_multi_agent_comparison()
+        return True
+
+    def _handle_analysis_mousewheel(self, wheel_y: int) -> None:
+        if self.analysis_submode == "thinking":
+            if self.thinking_dropdown_open:
+                max_sc = max(0, len(list_full_board_agents()) - 5)
+                self.thinking_dropdown_scroll = max(0, min(max_sc, self.thinking_dropdown_scroll - wheel_y))
+            elif self.thinking_trace is not None and self.thinking_trace.steps:
+                self.thinking_playing = False
+                self.thinking_step_idx = max(
+                    0, min(len(self.thinking_trace.steps) - 1, self.thinking_step_idx - wheel_y)
+                )
+                self.thinking_pv_preview_plies = 0
+            return
+        if self.analysis_dropdown_open == "agent":
+            max_sc = max(0, len(list_full_board_agents()) - 5)
+            self.analysis_dropdown_scroll = max(0, min(max_sc, self.analysis_dropdown_scroll - wheel_y))
+            return
+        if self.analysis_dropdown_open == "game":
+            max_sc = max(0, len(self.analysis_loaded_games) - 5)
+            self.analysis_dropdown_scroll = max(0, min(max_sc, self.analysis_dropdown_scroll - wheel_y))
+            return
+        total_rows = (len(self.analysis_records) + 1) // 2
+        max_scroll = max(0, total_rows - 8)
+        self.analysis_history_scroll = max(0, min(max_scroll, self.analysis_history_scroll - wheel_y))
+
+    def _handle_analysis_click(self, x: int, y: int, pygame_mod: Any = None) -> None:
+        if self.analysis_submode == "thinking":
+            self._handle_thinking_click(x, y)
+            return
+        # 1. Nếu đang mở dropdown chọn Agent hoặc chọn Ván đấu trong tệp tải lên
+        if self.analysis_dropdown_open == "agent":
+            drop_x, drop_y, drop_w, row_h, vis_rows = 12, 336, 246, 30, 5
+            list_h = row_h * vis_rows
+            agents = list_full_board_agents()
+            max_sc = max(0, len(agents) - vis_rows)
+            if drop_x <= x <= drop_x + drop_w and drop_y <= y <= drop_y + list_h:
+                if x >= drop_x + drop_w - 14 and max_sc > 0:
+                    ratio = max(0.0, min(1.0, (y - drop_y) / float(list_h)))
+                    self.analysis_dropdown_scroll = round(ratio * max_sc)
+                    return
+                idx = self.analysis_dropdown_scroll + (y - drop_y) // row_h
+                if 0 <= idx < len(agents):
+                    self.analysis_agent_id = agents[idx]
+                    if self.analysis_auto_analyze:
+                        self._trigger_position_analysis()
+                self.analysis_dropdown_open = None
+                return
+            self.analysis_dropdown_open = None
+            return
+
+        if self.analysis_dropdown_open == "game":
+            drop_x, drop_y, drop_w, row_h, vis_rows = 12, 250, 246, 30, 5
+            list_h = row_h * vis_rows
+            games = self.analysis_loaded_games
+            max_sc = max(0, len(games) - vis_rows)
+            if drop_x <= x <= drop_x + drop_w and drop_y <= y <= drop_y + list_h:
+                if x >= drop_x + drop_w - 14 and max_sc > 0:
+                    ratio = max(0.0, min(1.0, (y - drop_y) / float(list_h)))
+                    self.analysis_dropdown_scroll = round(ratio * max_sc)
+                    return
+                idx = self.analysis_dropdown_scroll + (y - drop_y) // row_h
+                if 0 <= idx < len(games):
+                    self.analysis_selected_game_idx = idx
+                    self._load_analysis_game_entry(games[idx])
+                self.analysis_dropdown_open = None
+                return
+            self.analysis_dropdown_open = None
+            return
+
+        # 2. Cột trái (x < 270): Nguồn ván đấu & Cấu hình Agent phân tích
+        if x < self.LEFT_WIDTH:
+            # Hai nút chọn nguồn ván đấu: [1. Ván Tab Play] | [2. Tải ván đấu lên]
+            if 12 <= x <= 258 and 82 <= y <= 116:
+                self._sync_analysis_from_play()
+                return
+            if 12 <= x <= 258 and 122 <= y <= 156:
+                self.analysis_source_mode = "upload"
+                self._browse_and_load_analysis_file()
+                return
+            # Nút phụ: [Dán FEN/PGN] | [Lưu PGN] | [Mẫu WAC]
+            if 164 <= y <= 194:
+                if 12 <= x <= 92:
+                    self._paste_analysis_from_clipboard()
+                    return
+                if 98 <= x <= 176:
+                    self._export_analysis_to_pgn()
+                    return
+                if 182 <= x <= 258:
+                    wac_path = Path("resources/benchmark_positions.epd")
+                    if wac_path.exists():
+                        self._load_analysis_from_file(wac_path)
+                    return
+            # Hộp chọn ván trong file đã tải (nếu có nhiều ván/thế cờ)
+            if 12 <= x <= 258 and 216 <= y <= 248 and self.analysis_loaded_games:
+                self.analysis_dropdown_open = "game"
+                self.analysis_dropdown_scroll = max(
+                    0, min(max(0, len(self.analysis_loaded_games) - 5), self.analysis_selected_game_idx - 1)
+                )
+                return
+            # Mở Dropdown chọn Agent phân tích
+            if 12 <= x <= 258 and 300 <= y <= 334:
+                self.analysis_dropdown_open = "agent"
+                agents = list_full_board_agents()
+                c_idx = agents.index(self.analysis_agent_id) if self.analysis_agent_id in agents else 0
+                self.analysis_dropdown_scroll = max(0, min(max(0, len(agents) - 5), c_idx - 1))
+                return
+            # Thanh trượt Time / Workload cho Agent phân tích
+            if 12 <= x <= 258 and 346 <= y <= 382:
+                self.dragging_slider = "analysis_time"
+                self._update_slider_from_mouse(x, y)
+                return
+            if 12 <= x <= 258 and 390 <= y <= 426:
+                self.dragging_slider = "analysis_workload"
+                self._update_slider_from_mouse(x, y)
+                return
+            # Bật/tắt Tự động phân tích khi chuyển nước
+            if 12 <= x <= 258 and 434 <= y <= 462:
+                self.analysis_auto_analyze = not self.analysis_auto_analyze
+                if self.analysis_auto_analyze:
+                    self._trigger_position_analysis()
+                return
+            # Nút [Đề xuất nước tốt nhất]
+            if 12 <= x <= 258 and 472 <= y <= 512:
+                self.analysis_right_view = "single"
+                self._trigger_position_analysis(force=True)
+                return
+            # Nút [So sánh Hội đồng AI]
+            if 12 <= x <= 258 and 520 <= y <= 556:
+                self._trigger_multi_agent_comparison()
+                return
+            # Nút [Quét toàn bộ ván đấu]
+            if 12 <= x <= 258 and 564 <= y <= 600:
+                self._trigger_full_game_scan()
+                return
+            # Nút [Đi thử nước AI đề xuất] hoặc [Khôi phục ván gốc]
+            if 12 <= x <= 258 and 608 <= y <= 640:
+                if self.analysis_is_what_if:
+                    self._restore_original_analysis_line()
+                else:
+                    cached = self.analysis_cache.get(self._current_analysis_cache_key())
+                    best_mv = cached.get("best_move") if cached else None
+                    if best_mv is not None and best_mv in self.analysis_env.legal_actions():
+                        self._play_what_if_move_on_analysis_board(best_mv)
+                return
+            # Nút [Đảo bàn cờ (F)]
+            if 12 <= x <= 258 and 648 <= y <= 680:
+                self.flipped = not self.flipped
+                return
+            # Nút [Mô phỏng tư duy AI (T)] -> mở sub-mode trực quan hóa quá trình suy luận của Agent
+            if 12 <= x <= 258 and 686 <= y <= 722:
+                self._enter_thinking_submode()
+                return
+            return
+
+        # 3. Cột giữa (270 <= x < 940): Bàn cờ tương tác & Biểu đồ biến thiên thế trận (Eval Graph)
+        if x < self.LEFT_WIDTH + self.ARENA_WIDTH:
+            arena_x = self.LEFT_WIDTH
+            board_x = arena_x + (self.ARENA_WIDTH - self.BOARD_SIZE) // 2
+            board_y = self.TAB_HEIGHT + 42
+            if board_x <= x < board_x + self.BOARD_SIZE and board_y <= y < board_y + self.BOARD_SIZE:
+                sq = self._square_at(x - board_x, y - board_y)
+                legal_moves = self.analysis_env.legal_actions()
+                if self.analysis_selected_square is None:
+                    if any(m.from_square == sq for m in legal_moves):
+                        self.analysis_selected_square = sq
+                    return
+                chosen = next(
+                    (
+                        m for m in legal_moves
+                        if m.from_square == self.analysis_selected_square
+                        and m.to_square == sq
+                        and (m.promotion is None or m.promotion == 5)
+                    ),
+                    None,
+                )
+                if chosen is not None:
+                    self._play_what_if_move_on_analysis_board(chosen)
+                else:
+                    self.analysis_selected_square = (
+                        sq if any(m.from_square == sq for m in legal_moves) else None
+                    )
+                return
+
+            # Click trên Biểu đồ biến thiên thế trận (Eval Curve Graph) để nhảy tới nước đi tương ứng
+            graph_rect = pygame.Rect(arena_x + 63, self.TAB_HEIGHT + 632, 544, 72)
+            if graph_rect.collidepoint(x, y) and self.analysis_records:
+                ratio = max(0.0, min(1.0, (x - (graph_rect.x + 12)) / float(max(1, graph_rect.width - 24))))
+                target_ply = round(ratio * len(self.analysis_records))
+                self._set_analysis_index(target_ply)
+                return
+            return
+
+        # 4. Cột phải (x >= 940): Chuyển tab Chi tiết / Hội đồng AI, Click chọn nước đi trong Move History & Replay
+        if 952 <= x <= 1268 and 54 <= y <= 82:
+            if x < 1110:
+                self.analysis_right_view = "single"
+            else:
+                self.analysis_right_view = "multi"
+                fen = str(self.analysis_env.render("fen"))
+                if fen not in self.analysis_multi_results:
+                    self._trigger_multi_agent_comparison()
+            return
+
+        # Click trên bảng Hội đồng AI (Multi-Agent) để đổi sang Agent đó (ry = 124 + r_i * 46, h = 40)
+        if self.analysis_right_view == "multi" and 952 <= x <= 1268 and 124 <= y <= 400:
+            fen = str(self.analysis_env.render("fen"))
+            rows = self.analysis_multi_results.get(fen, [])
+            rel_y = y - 124
+            r_idx = rel_y // 46
+            if 0 <= r_idx < len(rows) and (rel_y % 46) <= 40:
+                chosen_aid = rows[r_idx].get("agent_id")
+                if chosen_aid in list_full_board_agents():
+                    self.analysis_agent_id = chosen_aid
+                    self.analysis_right_view = "single"
+                    self._trigger_position_analysis()
+            return
+
+        # Click hoặc kéo thanh cuộn trong danh sách MOVE HISTORY của Tab Analysis (y: 450..652)
+        if 952 <= x <= 1268 and 450 <= y <= 652:
+            total_rows = (len(self.analysis_records) + 1) // 2
+            visible_rows = 8
+            max_scroll = max(0, total_rows - visible_rows)
+            if x >= 1248 and max_scroll > 0:
+                self.dragging_slider = "analysis_history_scroll"
+                self._update_slider_from_mouse(x, y)
+                return
+            row_offset = (y - 460) // 23
+            if 0 <= row_offset < visible_rows:
+                turn_idx = self.analysis_history_scroll + row_offset
+                if 0 <= turn_idx < total_rows:
+                    w_ply = turn_idx * 2 + 1
+                    b_ply = turn_idx * 2 + 2
+                    if x >= 1094 and b_ply <= len(self.analysis_records):
+                        self._set_analysis_index(b_ply)
+                    elif w_ply <= len(self.analysis_records):
+                        self._set_analysis_index(w_ply)
+            return
+
+        # Hàng nút điều hướng Replay ở đáy cột phải (y: 675..709)
+        if 675 <= y <= 709 and 952 <= x <= 1268:
+            btn_idx = (x - 952) // 64
+            if btn_idx == 0:
+                self._set_analysis_index(0)
+            elif btn_idx == 1:
+                self._set_analysis_index(self.analysis_index - 1)
+            elif btn_idx == 2:
+                self._trigger_position_analysis(force=True)
+            elif btn_idx == 3:
+                self._set_analysis_index(self.analysis_index + 1)
+            elif btn_idx == 4:
+                self._set_analysis_index(len(self.analysis_records))
+
+    def _draw_board_arrow(
+        self,
+        screen: Any,
+        pygame: Any,
+        board_x: int,
+        board_y: int,
+        from_sq: int,
+        to_sq: int,
+        color: tuple[int, int, int, int],
+        width: int = 10,
+    ) -> None:
+        """Vẽ mũi tên bán trong suốt nối từ ô `from_sq` tới ô `to_sq` trên bàn cờ phân tích."""
+        import math
+
+        tile = self.BOARD_SIZE // 8
+        fx, fy = self._screen_square(from_sq)
+        tx, ty = self._screen_square(to_sq)
+        start_x = board_x + fx * tile + tile // 2
+        start_y = board_y + fy * tile + tile // 2
+        end_x = board_x + tx * tile + tile // 2
+        end_y = board_y + ty * tile + tile // 2
+
+        dx = end_x - start_x
+        dy = end_y - start_y
+        dist = math.hypot(dx, dy)
+        if dist < 4.0:
+            return
+        ux, uy = dx / dist, dy / dist
+        px, py = -uy, ux
+
+        head_len = 22.0
+        head_half_w = 14.0
+        half_shaft = width / 2.0
+        shaft_end_x = end_x - ux * head_len
+        shaft_end_y = end_y - uy * head_len
+
+        overlay = pygame.Surface(self.WINDOW_SIZE, pygame.SRCALPHA)
+        shaft_pts = [
+            (start_x + px * half_shaft, start_y + py * half_shaft),
+            (shaft_end_x + px * half_shaft, shaft_end_y + py * half_shaft),
+            (shaft_end_x - px * half_shaft, shaft_end_y - py * half_shaft),
+            (start_x - px * half_shaft, start_y - py * half_shaft),
+        ]
+        head_pts = [
+            (end_x, end_y),
+            (shaft_end_x + px * head_half_w, shaft_end_y + py * head_half_w),
+            (shaft_end_x - px * head_half_w, shaft_end_y - py * head_half_w),
+        ]
+        pygame.draw.polygon(overlay, color, shaft_pts)
+        pygame.draw.polygon(overlay, color, head_pts)
+        pygame.draw.circle(overlay, color, (int(start_x), int(start_y)), int(half_shaft))
+        screen.blit(overlay, (0, 0))
+
+    def _draw_analysis_tab(self, screen: Any, pygame: Any) -> None:
+        if self.analysis_submode == "thinking":
+            self._draw_thinking_submode(screen, pygame)
+            return
+        # Bố cục 3 cột đồng nhất với Tab Play: Trái (270px) | Giữa (670px) | Phải (340px)
+        self._draw_analysis_left_panel(screen, pygame)
+        self._draw_analysis_center_arena(screen, pygame)
+        self._draw_analysis_right_panel(screen, pygame)
+
+    def _draw_analysis_left_panel(self, screen: Any, pygame: Any) -> None:
+        rect = pygame.Rect(0, self.TAB_HEIGHT, self.LEFT_WIDTH, 716)
+        pygame.draw.rect(screen, self.SIDEBAR, rect)
+        pygame.draw.line(screen, self.BORDER, (269, 44), (269, 760), 1)
+        font = pygame.font.SysFont("segoeui", 14, bold=True)
+        sec_font = pygame.font.SysFont("segoeui", 13, bold=True)
+        small = pygame.font.SysFont("segoeui", 12)
+        mono = pygame.font.SysFont("consolas", 11, bold=True)
+
+        # 1. NGUỒN VÁN ĐẤU (GAME SOURCE)
+        self._blit_icon_text(
+            screen, pygame, "database", 15, self.MUTED,
+            font.render("1. NGUỒN VÁN ĐẤU", True, self.MUTED),
+            pos=(14, 54), gap=7,
+        )
+
+        is_play_src = self.analysis_source_mode == "play"
+        btn_play_src = pygame.Rect(12, 82, 246, 34)
+        btn_upload_src = pygame.Rect(12, 122, 246, 34)
+
+        for btn, active, icon_name, label in (
+            (btn_play_src, is_play_src, "play", f"1. Ván vừa chơi (Tab Play · {len(self.records)}p)"),
+            (btn_upload_src, not is_play_src, "upload", "2. Tải ván đấu lên (PGN/FEN/EPD)"),
+        ):
+            pygame.draw.rect(screen, self.SELECTED_BG if active else self.SURFACE, btn, border_radius=7)
+            pygame.draw.rect(screen, self.ACCENT if active else self.BORDER, btn, 2 if active else 1, border_radius=7)
+            self._blit_icon_text(
+                screen, pygame, icon_name, 14, self.ACCENT if active else self.MUTED,
+                small.render(label, True, self.TEXT if active else self.MUTED),
+                pos=(btn.x + 10, btn.y + 8), gap=7,
+            )
+
+        # Hàng nút tiện ích nhanh: Dán Clipboard | Xuất file (chọn nơi lưu) | Tập WAC mẫu
+        quick_btns = [
+            (pygame.Rect(12, 164, 80, 28), "Dán FEN/PGN"),
+            (pygame.Rect(98, 164, 78, 28), "Xuất file"),
+            (pygame.Rect(182, 164, 76, 28), "WAC-50"),
+        ]
+        for q_rect, q_lbl in quick_btns:
+            pygame.draw.rect(screen, self.PANEL_2, q_rect, border_radius=6)
+            pygame.draw.rect(screen, self.BORDER, q_rect, 1, border_radius=6)
+            s_txt = small.render(q_lbl, True, self.ACCENT)
+            screen.blit(s_txt, s_txt.get_rect(center=q_rect.center))
+
+        # Hiển thị thông tin nguồn ván đấu hoặc dropdown chọn ván nếu tệp có nhiều ván
+        screen.blit(small.render("Ván / Thế cờ đang mở:", True, self.MUTED), (14, 198))
+        game_box = pygame.Rect(12, 216, 246, 30)
+        is_game_open = self.analysis_dropdown_open == "game"
+        pygame.draw.rect(screen, self.SELECTED_BG if is_game_open else self.CARD_DARK, game_box, border_radius=6)
+        pygame.draw.rect(screen, self.ACCENT if is_game_open else self.BORDER, game_box, 1, border_radius=6)
+        title_trim = self.analysis_source_title[:30]
+        screen.blit(small.render(title_trim, True, self.TEXT), (20, 223))
+        if len(self.analysis_loaded_games) > 1:
+            screen.blit(small.render("▲" if is_game_open else "▼", True, self.ACCENT), (240, 223))
+
+        # 2. CHỌN AI AGENT ĐỀ XUẤT NƯỚC ĐI
+        self._blit_icon_text(
+            screen, pygame, "bot", 15, self.MUTED,
+            font.render("2. CHỌN AI AGENT PHÂN TÍCH", True, self.MUTED),
+            pos=(14, 274), gap=7,
+        )
+        short_names = {
+            "level1": "L1 · Random Baseline",
+            "level2": "L2 · Heuristic 6-Tier",
+            "level3": "L3 · Alpha-Beta + TT + QS",
+            "level4": "L4 · MCTS (Pure UCT)",
+            "level5": "L5 · Supervised ResNet",
+            "level7": "L7 · Guided MCTS (PUCT)",
+            "level8": "L8 · AlphaZero Self-Play",
+        }
+        agent_box = pygame.Rect(12, 300, 246, 34)
+        is_ag_open = self.analysis_dropdown_open == "agent"
+        pygame.draw.rect(screen, self.SELECTED_BG if is_ag_open else self.SURFACE, agent_box, border_radius=7)
+        pygame.draw.rect(screen, self.ACCENT if is_ag_open else self.BORDER_STRONG, agent_box, 2 if is_ag_open else 1, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "bot", 15, self.ACCENT,
+            sec_font.render(short_names.get(self.analysis_agent_id, self.analysis_agent_id), True, self.TEXT),
+            pos=(22, 308), gap=8,
+        )
+        screen.blit(small.render("▲" if is_ag_open else "▼", True, self.ACCENT), (240, 309))
+
+        # Thanh trượt Time Limit & Workload cho Agent phân tích
+        is_time = self.analysis_budget_mode == "time"
+        self._draw_slider_control(
+            screen, pygame, small, mono,
+            x=12, y=346, width=246,
+            title="Thời gian / nước",
+            value_text=f"{self.analysis_time_limit:.1f}s",
+            steps=self.TIME_STEPS,
+            current_val=self.analysis_time_limit,
+            active=is_time,
+        )
+        self._draw_slider_control(
+            screen, pygame, small, mono,
+            x=12, y=390, width=246,
+            title="Số Nodes / Sims",
+            value_text=f"{self.analysis_workload}",
+            steps=self.WORKLOAD_STEPS,
+            current_val=self.analysis_workload,
+            active=not is_time,
+        )
+
+        # Checkbox tự động phân tích khi chuyển nước
+        auto_rect = pygame.Rect(12, 434, 246, 28)
+        pygame.draw.rect(screen, self.SELECTED_BG if self.analysis_auto_analyze else self.SURFACE, auto_rect, border_radius=6)
+        pygame.draw.rect(screen, self.ACCENT if self.analysis_auto_analyze else self.BORDER, auto_rect, 1, border_radius=6)
+        chk = "☑" if self.analysis_auto_analyze else "☐"
+        screen.blit(small.render(f"{chk} Tự động phân tích khi chuyển nước", True, self.TEXT), (20, 440))
+
+        # Các nút tác vụ phân tích
+        analyze_btn = pygame.Rect(12, 472, 246, 40)
+        pygame.draw.rect(screen, self.ACCENT, analyze_btn, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "play", 15, self.ACCENT_TEXT,
+            sec_font.render("Đề xuất nước tốt nhất [Space]", True, self.ACCENT_TEXT),
+            center_rect=analyze_btn, gap=7,
+        )
+
+        council_btn = pygame.Rect(12, 520, 246, 36)
+        pygame.draw.rect(screen, self.SURFACE, council_btn, border_radius=7)
+        pygame.draw.rect(screen, self.ACCENT, council_btn, 1, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "trophy", 14, self.ACCENT,
+            sec_font.render("So sánh Hội đồng AI [C]", True, self.ACCENT),
+            center_rect=council_btn, gap=7,
+        )
+
+        scan_btn = pygame.Rect(12, 564, 246, 36)
+        pygame.draw.rect(
+            screen,
+            (160, 62, 62) if self.analysis_scan_running else self.SURFACE,
+            scan_btn,
+            border_radius=7,
+        )
+        pygame.draw.rect(screen, self.BORDER_STRONG, scan_btn, 1, border_radius=7)
+        scan_lbl = (
+            f"Dừng quét ({int(self.analysis_scan_progress * 100)}%)"
+            if self.analysis_scan_running
+            else "Quét đánh giá toàn ván đấu"
+        )
+        self._blit_icon_text(
+            screen, pygame, "refresh-cw", 14, self.TEXT,
+            small.render(scan_lbl, True, self.TEXT),
+            center_rect=scan_btn, gap=7,
+        )
+
+        whatif_btn = pygame.Rect(12, 608, 246, 32)
+        pygame.draw.rect(
+            screen,
+            self.SELECTED_BG if self.analysis_is_what_if else self.PANEL_2,
+            whatif_btn,
+            border_radius=6,
+        )
+        pygame.draw.rect(
+            screen,
+            self.ORANGE if self.analysis_is_what_if else self.BORDER,
+            whatif_btn,
+            1,
+            border_radius=6,
+        )
+        w_lbl = "Khôi phục mạch ván gốc" if self.analysis_is_what_if else "Đi thử nước đề xuất của AI"
+        w_col = self.ORANGE if self.analysis_is_what_if else self.TEXT
+        screen.blit(small.render(w_lbl, True, w_col), small.render(w_lbl, True, w_col).get_rect(center=whatif_btn.center))
+
+        flip_btn = pygame.Rect(12, 648, 246, 32)
+        pygame.draw.rect(screen, self.SURFACE, flip_btn, border_radius=6)
+        pygame.draw.rect(screen, self.BORDER, flip_btn, 1, border_radius=6)
+        self._blit_icon_text(
+            screen, pygame, "refresh-cw", 13, self.MUTED,
+            small.render("Đảo chiều bàn cờ [F]", True, self.TEXT),
+            center_rect=flip_btn, gap=7,
+        )
+
+        # Nút mở chế độ Mô phỏng tư duy AI ngay trong Tab Analysis
+        think_btn = pygame.Rect(12, 686, 246, 36)
+        pygame.draw.rect(screen, self.SELECTED_BG, think_btn, border_radius=7)
+        pygame.draw.rect(screen, self.GREEN, think_btn, 2, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "eclipse", 15, self.GREEN,
+            sec_font.render("Mô phỏng tư duy AI [T]", True, self.GREEN),
+            center_rect=think_btn, gap=7,
+        )
+
+        # Dòng trạng thái dưới cùng cột trái
+        screen.blit(small.render(self.analysis_status[:36], True, self.MUTED), (14, 728))
+
+        # Vẽ danh sách Dropdown đè lên trên nếu đang mở
+        if self.analysis_dropdown_open == "agent":
+            agents = list_full_board_agents()
+            vis_rows, row_h = 5, 30
+            d_rect = pygame.Rect(12, 336, 246, vis_rows * row_h)
+            pygame.draw.rect(screen, self.CARD_DARK, d_rect, border_radius=7)
+            pygame.draw.rect(screen, self.ACCENT, d_rect, 2, border_radius=7)
+            for r_i, aid in enumerate(agents[self.analysis_dropdown_scroll : self.analysis_dropdown_scroll + vis_rows]):
+                ir = pygame.Rect(16, 338 + r_i * row_h, 224, row_h - 4)
+                sel = aid == self.analysis_agent_id
+                if sel:
+                    pygame.draw.rect(screen, self.SELECTED_BG, ir, border_radius=5)
+                screen.blit(
+                    small.render(short_names.get(aid, aid), True, self.ACCENT if sel else self.TEXT),
+                    (ir.x + 8, ir.y + 5),
+                )
+            max_sc = max(1, len(agents) - vis_rows)
+            sb = pygame.Rect(246, 340, 6, vis_rows * row_h - 8)
+            pygame.draw.rect(screen, self.CLOCK_BG, sb, border_radius=3)
+            th_h = max(20, int(sb.height * (vis_rows / float(max(1, len(agents))))))
+            th_y = sb.y + int((sb.height - th_h) * (self.analysis_dropdown_scroll / float(max_sc)))
+            pygame.draw.rect(screen, self.ACCENT, pygame.Rect(sb.x, th_y, 6, th_h), border_radius=3)
+
+        elif self.analysis_dropdown_open == "game" and self.analysis_loaded_games:
+            games = self.analysis_loaded_games
+            vis_rows = min(5, len(games))
+            row_h = 30
+            d_rect = pygame.Rect(12, 250, 246, vis_rows * row_h)
+            pygame.draw.rect(screen, self.CARD_DARK, d_rect, border_radius=7)
+            pygame.draw.rect(screen, self.ACCENT, d_rect, 2, border_radius=7)
+            for r_i, g_item in enumerate(games[self.analysis_dropdown_scroll : self.analysis_dropdown_scroll + vis_rows]):
+                idx = self.analysis_dropdown_scroll + r_i
+                ir = pygame.Rect(16, 252 + r_i * row_h, 224, row_h - 4)
+                sel = idx == self.analysis_selected_game_idx
+                if sel:
+                    pygame.draw.rect(screen, self.SELECTED_BG, ir, border_radius=5)
+                screen.blit(
+                    small.render(str(g_item.get("title", ""))[:30], True, self.ACCENT if sel else self.TEXT),
+                    (ir.x + 6, ir.y + 5),
+                )
+
+    def _draw_analysis_center_arena(self, screen: Any, pygame: Any) -> None:
+        import chess
+
+        arena_x = self.LEFT_WIDTH
+        rect = pygame.Rect(arena_x, self.TAB_HEIGHT, self.ARENA_WIDTH, 716)
+        self._draw_background_layer(screen, pygame, rect)
+        board_x = arena_x + (self.ARENA_WIDTH - self.BOARD_SIZE) // 2
+        board_y = self.TAB_HEIGHT + 42
+
+        font = pygame.font.SysFont("segoeui", 14, bold=True)
+        small = pygame.font.SysFont("segoeui", 12)
+        mono = pygame.font.SysFont("consolas", 12, bold=True)
+
+        # Thanh tiêu đề thông tin cặp đấu & chú thích mũi tên phía trên bàn cờ
+        header_bar = pygame.Rect(board_x, self.TAB_HEIGHT + 6, self.BOARD_SIZE, 30)
+        pygame.draw.rect(screen, self.SURFACE, header_bar, border_radius=7)
+        pygame.draw.rect(screen, self.BORDER, header_bar, 1, border_radius=7)
+        w_hdr = self.analysis_headers.get("White", "Trắng")
+        b_hdr = self.analysis_headers.get("Black", "Đen")
+        match_str = f"{w_hdr} vs {b_hdr}"
+        if self.analysis_is_what_if:
+            match_str += "  [Nhánh thử nghiệm What-If]"
+        screen.blit(font.render(match_str[:38], True, self.ORANGE if self.analysis_is_what_if else self.TEXT), (header_bar.x + 12, header_bar.y + 5))
+
+        # Chú thích màu mũi tên (Xanh lá: Nước AI đề xuất | Cam: Nước thực tế đã đi)
+        pygame.draw.circle(screen, self.GREEN, (header_bar.right - 190, header_bar.centery), 5)
+        screen.blit(small.render("AI Best", True, self.MUTED), (header_bar.right - 180, header_bar.y + 6))
+        pygame.draw.circle(screen, self.ORANGE, (header_bar.right - 110, header_bar.centery), 5)
+        screen.blit(small.render("Nước trong ván", True, self.MUTED), (header_bar.right - 100, header_bar.y + 6))
+
+        # Tạm thời chuyển self.env sang self.analysis_env để tái sử dụng hàm _draw_board chuẩn
+        saved_env = self.env
+        saved_records = self.records
+        saved_replay_idx = self.replay_index
+        saved_sel_sq = self.selected_square
+        saved_promo = self.promotion_pending
+        saved_dismissed = self.game_over_dismissed
+        try:
+            self.env = self.analysis_env
+            self.records = self.analysis_records
+            self.replay_index = self.analysis_index
+            self.selected_square = self.analysis_selected_square
+            self.promotion_pending = None
+            self.game_over_dismissed = True
+            self._draw_board(screen, pygame, board_x, board_y)
+        finally:
+            self.env = saved_env
+            self.records = saved_records
+            self.replay_index = saved_replay_idx
+            self.selected_square = saved_sel_sq
+            self.promotion_pending = saved_promo
+            self.game_over_dismissed = saved_dismissed
+
+        # Vẽ thanh Eval Bar dọc bên trái bàn cờ (theo chuẩn công cụ phân tích cờ vua)
+        cached = self.analysis_cache.get(self._current_analysis_cache_key())
+        white_pawns = float(
+            cached.get("white_pawns", self.analysis_ply_evals.get(self.analysis_index, 0.0))
+            if cached is not None
+            else self.analysis_ply_evals.get(self.analysis_index, 0.0)
+        )
+        eval_bar_rect = pygame.Rect(board_x - 28, board_y, 18, self.BOARD_SIZE)
+        pygame.draw.rect(screen, (32, 38, 50), eval_bar_rect, border_radius=4)
+        ratio_w = max(0.03, min(0.97, (white_pawns + 10.0) / 20.0))
+        white_h = int(self.BOARD_SIZE * ratio_w)
+        if not self.flipped:
+            w_rect = pygame.Rect(eval_bar_rect.x, eval_bar_rect.bottom - white_h, eval_bar_rect.width, white_h)
+        else:
+            w_rect = pygame.Rect(eval_bar_rect.x, eval_bar_rect.y, eval_bar_rect.width, white_h)
+        pygame.draw.rect(screen, (238, 240, 245), w_rect, border_radius=4)
+        pygame.draw.rect(screen, self.BORDER_STRONG, eval_bar_rect, 1, border_radius=4)
+        mid_y = eval_bar_rect.centery
+        pygame.draw.line(screen, self.ACCENT, (eval_bar_rect.x, mid_y), (eval_bar_rect.right, mid_y), 2)
+
+        # Vẽ Mũi tên trên bàn cờ:
+        # 1) Mũi tên màu Cam cho nước đi thực tế tiếp theo trong ván (nếu đang ở ply < cuối ván)
+        if self.analysis_index < len(self.analysis_records):
+            actual_next = self.analysis_records[self.analysis_index].action
+            self._draw_board_arrow(
+                screen,
+                pygame,
+                board_x,
+                board_y,
+                actual_next.from_square,
+                actual_next.to_square,
+                (245, 158, 11, 165),
+                width=8,
+            )
+
+        # 2) Mũi tên màu Xanh lá cho nước đi tốt nhất mà AI Agent đề xuất
+        if cached is not None and cached.get("best_move") is not None:
+            best_mv = cached["best_move"]
+            self._draw_board_arrow(
+                screen,
+                pygame,
+                board_x,
+                board_y,
+                best_mv.from_square,
+                best_mv.to_square,
+                (74, 222, 128, 215),
+                width=11,
+            )
+
+        # Thanh FEN ở ngay dưới bàn cờ
+        fen_bar = pygame.Rect(board_x, self.TAB_HEIGHT + 592, self.BOARD_SIZE, 30)
+        pygame.draw.rect(screen, self.CARD_DARK, fen_bar, border_radius=6)
+        pygame.draw.rect(screen, self.BORDER, fen_bar, 1, border_radius=6)
+        fen_str = str(self.analysis_env.render("fen"))
+        s_mono = pygame.font.SysFont("consolas", 11)
+        screen.blit(s_mono.render("FEN", True, self.ACCENT), (fen_bar.x + 10, fen_bar.y + 8))
+        screen.blit(s_mono.render(fen_str[:68], True, self.TEXT), (fen_bar.x + 44, fen_bar.y + 8))
+
+        # Biểu đồ biến thiên thế trận (Mini Evaluation Graph) có thể click để nhảy tới bước ngoặt
+        graph_rect = pygame.Rect(board_x, self.TAB_HEIGHT + 628, self.BOARD_SIZE, 76)
+        pygame.draw.rect(screen, self.CARD_DARK, graph_rect, border_radius=8)
+        pygame.draw.rect(screen, self.BORDER, graph_rect, 1, border_radius=8)
+        mid_gy = graph_rect.centery + 4
+        pygame.draw.line(screen, self.BORDER, (graph_rect.x + 10, mid_gy), (graph_rect.right - 10, mid_gy), 1)
+        screen.blit(
+            pygame.font.SysFont("segoeui", 11, bold=True).render(
+                "BIỂU ĐỒ BIẾN THIÊN LƯỢNG GIÁ (Click để nhảy tới nước đi)", True, self.MUTED
+            ),
+            (graph_rect.x + 10, graph_rect.y + 4),
+        )
+
+        total_plies = len(self.analysis_records)
+        if total_plies > 0:
+            gx0 = graph_rect.x + 12
+            gw = graph_rect.width - 24
+            gh_half = 24.0
+            pts: list[tuple[int, int]] = []
+            for p_i in range(total_plies + 1):
+                ev_p = max(-8.0, min(8.0, float(self.analysis_ply_evals.get(p_i, 0.0))))
+                px = gx0 + int(gw * (p_i / float(max(1, total_plies))))
+                py = int(mid_gy - (ev_p / 8.0) * gh_half)
+                pts.append((px, py))
+            if len(pts) >= 2:
+                pygame.draw.lines(screen, self.ACCENT, False, pts, 2)
+            # Đánh dấu các điểm Blunder / Mistake trên đồ thị
+            for p_i, grade in self.analysis_move_grades.items():
+                if 0 <= p_i <= total_plies and grade.get("label") in ("Blunder", "Mistake"):
+                    gx, gy = pts[p_i]
+                    pygame.draw.circle(screen, grade.get("color", (239, 68, 68)), (gx, gy), 4)
+            # Đường dọc đánh dấu vị trí nước đi hiện tại đang xem
+            curr_x, curr_y = pts[min(self.analysis_index, len(pts) - 1)]
+            pygame.draw.line(screen, self.ORANGE, (curr_x, graph_rect.y + 20), (curr_x, graph_rect.bottom - 6), 2)
+            pygame.draw.circle(screen, self.ORANGE, (curr_x, curr_y), 5)
+
+    def _draw_analysis_right_panel(self, screen: Any, pygame: Any) -> None:
+        rect = pygame.Rect(self.LEFT_WIDTH + self.ARENA_WIDTH, self.TAB_HEIGHT, self.RIGHT_WIDTH, 716)
+        pygame.draw.rect(screen, self.SIDEBAR, rect)
+        pygame.draw.line(screen, self.BORDER, (940, 44), (940, 760), 1)
+        font = pygame.font.SysFont("segoeui", 13, bold=True)
+        small = pygame.font.SysFont("segoeui", 12)
+        mono = pygame.font.SysFont("consolas", 12, bold=True)
+
+        # 2 Sub-tab ở đỉnh cột phải: [Đề xuất của Agent] | [Hội đồng AI (6 Agents)]
+        for idx, (v_key, v_label) in enumerate((("single", "Đề xuất của Agent"), ("multi", "Hội đồng AI (So sánh)"))):
+            t_rect = pygame.Rect(952 + idx * 160, 54, 156, 28)
+            sel = self.analysis_right_view == v_key
+            pygame.draw.rect(screen, self.SELECTED_BG if sel else self.SURFACE, t_rect, border_radius=6)
+            pygame.draw.rect(screen, self.ACCENT if sel else self.BORDER, t_rect, 2 if sel else 1, border_radius=6)
+            lbl = small.render(v_label, True, self.ACCENT if sel else self.TEXT)
+            screen.blit(lbl, lbl.get_rect(center=t_rect.center))
+
+        fen = str(self.analysis_env.render("fen"))
+        cached = self.analysis_cache.get(self._current_analysis_cache_key(fen))
+
+        if self.analysis_right_view == "single":
+            # Thẻ AI Recommendation & Evaluation
+            card = pygame.Rect(952, 90, 316, 174)
+            pygame.draw.rect(screen, self.SURFACE, card, border_radius=9)
+            pygame.draw.rect(screen, self.BORDER, card, 1, border_radius=9)
+
+            if cached is not None:
+                ag_name = str(cached.get("agent_name", self.analysis_agent_id))
+                best_san = str(cached.get("best_san", "-"))
+                best_uci = str(cached.get("best_uci", "-"))
+                disp_eval = str(cached.get("display_eval", "0.00"))
+                win_p = float(cached.get("win_prob_white", 50.0))
+                depth = int(cached.get("depth", 0))
+                nodes = int(cached.get("nodes", 0))
+                sims = int(cached.get("simulations", 0))
+                lat = float(cached.get("latency_ms", 0.0))
+
+                screen.blit(font.render(f"AI ENGINE: {ag_name}", True, self.ACCENT), (964, 98))
+                # Huy hiệu Nước đề xuất tốt nhất
+                best_box = pygame.Rect(964, 122, 180, 42)
+                pygame.draw.rect(screen, self.SELECTED_BG, best_box, border_radius=7)
+                pygame.draw.rect(screen, self.GREEN, best_box, 2, border_radius=7)
+                screen.blit(small.render("NƯỚC TỐT NHẤT:", True, self.MUTED), (972, 125))
+                big_font = pygame.font.SysFont("consolas", 18, bold=True)
+                screen.blit(big_font.render(f"{best_san} ({best_uci})", True, self.GREEN), (972, 141))
+
+                # Điểm Eval & Win% bên phải
+                eval_box = pygame.Rect(1152, 122, 104, 42)
+                pygame.draw.rect(screen, self.CLOCK_BG, eval_box, border_radius=7)
+                pygame.draw.rect(screen, self.BORDER, eval_box, 1, border_radius=7)
+                screen.blit(big_font.render(disp_eval, True, self.TEXT), (1160, 124))
+                screen.blit(small.render(f"Win W: {win_p:.1f}%", True, self.ACCENT), (1160, 144))
+
+                # Top ứng viên (Top Candidates)
+                cands = cached.get("top_candidates", [])
+                cand_str = "  |  ".join(f"{ idx + 1 }. {s} ({ev})" for idx, (s, _, ev) in enumerate(cands[:3]))
+                screen.blit(small.render("Top lựa chọn:", True, self.MUTED), (964, 170))
+                screen.blit(pygame.font.SysFont("consolas", 11).render(cand_str[:42], True, self.TEXT), (964, 188))
+
+                # Dòng thông số tìm kiếm (Depth / Nodes / Sims / Latency)
+                meta_str = f"Depth: {depth}  ·  Nodes: {nodes}  ·  Sims: {sims}  ·  {lat:.0f}ms"
+                screen.blit(pygame.font.SysFont("consolas", 11).render(meta_str, True, self.MUTED), (964, 208))
+
+                # Đánh giá chính nước vừa đi (ply == analysis_index) thay vì chấm nhầm nước kế tiếp
+                grade = self.analysis_move_grades.get(self.analysis_index) if self.analysis_index > 0 else None
+                if grade is not None:
+                    g_rect = pygame.Rect(964, 228, 292, 28)
+                    g_col = grade.get("color", self.ACCENT)
+                    pygame.draw.rect(screen, self.CLOCK_BG, g_rect, border_radius=6)
+                    pygame.draw.rect(screen, g_col, g_rect, 1, border_radius=6)
+                    alt_note = ""
+                    if grade.get("best_san") and grade.get("played_uci") != grade.get("best_uci"):
+                        alt_note = f" | Nên: {grade['best_san']}"
+                    g_txt = (
+                        f"Vừa đi {grade['played_san']}: {grade['label']} {grade['badge']} "
+                        f"(-{grade['pawns_lost']:.2f}P){alt_note}"
+                    )
+                    screen.blit(pygame.font.SysFont("segoeui", 11, bold=True).render(g_txt[:46], True, g_col), (970, 235))
+                elif self.analysis_index == 0:
+                    screen.blit(
+                        small.render("Thế cờ khởi đầu — bấm > hoặc click nước đi bên dưới.", True, self.MUTED),
+                        (964, 234),
+                    )
+                else:
+                    screen.blit(
+                        small.render("Bấm lên nước đi bên dưới hoặc kéo quân trên bàn để thử.", True, self.MUTED),
+                        (964, 234),
+                    )
+            else:
+                is_busy = self.analysis_future is not None and not self.analysis_future.done()
+                msg = "AI Agent đang tính toán nước đi tối ưu..." if is_busy else "Bấm 'Đề xuất nước tốt nhất' để phân tích."
+                screen.blit(small.render(msg, True, self.ACCENT if is_busy else self.MUTED), (968, 165))
+
+            # Thẻ Thống kê chất lượng nước đi tách riêng Trắng & Đen kèm Accuracy %
+            sum_card = pygame.Rect(952, 272, 316, 152)
+            pygame.draw.rect(screen, self.SURFACE, sum_card, border_radius=9)
+            pygame.draw.rect(screen, self.BORDER, sum_card, 1, border_radius=9)
+
+            import math
+
+            w_counts = {"Best Move": 0, "Excellent": 0, "Good": 0, "Inaccuracy": 0, "Mistake": 0, "Blunder": 0}
+            b_counts = {"Best Move": 0, "Excellent": 0, "Good": 0, "Inaccuracy": 0, "Mistake": 0, "Blunder": 0}
+            w_accs: list[float] = []
+            b_accs: list[float] = []
+            for ply_k, g in self.analysis_move_grades.items():
+                lbl = g.get("label", "")
+                is_w = bool(g.get("mover_is_white", (ply_k % 2 == 1)))
+                loss = max(0.0, float(g.get("pawns_lost", 0.0)))
+                mv_acc = 100.0 * math.exp(-0.45 * loss)
+                if is_w:
+                    if lbl in w_counts:
+                        w_counts[lbl] += 1
+                    w_accs.append(mv_acc)
+                else:
+                    if lbl in b_counts:
+                        b_counts[lbl] += 1
+                    b_accs.append(mv_acc)
+
+            w_acc_str = f"{sum(w_accs) / len(w_accs):.1f}%" if w_accs else "--"
+            b_acc_str = f"{sum(b_accs) / len(b_accs):.1f}%" if b_accs else "--"
+            src_lbl = getattr(self, "analysis_grade_source", "1-ply")
+            screen.blit(
+                pygame.font.SysFont("segoeui", 12, bold=True).render(f"CHẤT LƯỢNG ({src_lbl})", True, self.MUTED),
+                (962, 278),
+            )
+            acc_font = pygame.font.SysFont("consolas", 11, bold=True)
+            w_badge = acc_font.render(f"Trắng {w_acc_str}", True, self.TEXT)
+            b_badge = acc_font.render(f"Đen {b_acc_str}", True, self.ACCENT)
+            screen.blit(w_badge, (1106, 279))
+            screen.blit(b_badge, (1260 - b_badge.get_width(), 279))
+
+            # Bảng đối xứng 6 hạng: Trắng | Nhãn chất lượng | Đen
+            rows_spec = [
+                ("Best Move", "!! Best Move", (74, 222, 128)),
+                ("Excellent", "! Excellent", (56, 189, 248)),
+                ("Good", "+ Good", (163, 230, 53)),
+                ("Inaccuracy", "?! Inaccuracy", (250, 204, 21)),
+                ("Mistake", "? Mistake", (249, 115, 22)),
+                ("Blunder", "?? Blunder", (239, 68, 68)),
+            ]
+            tiny = pygame.font.SysFont("segoeui", 11, bold=True)
+            sy = 299
+            for r_i, (key_lbl, disp_lbl, col) in enumerate(rows_spec):
+                row_r = pygame.Rect(960, sy, 300, 19)
+                if r_i % 2 == 0:
+                    pygame.draw.rect(screen, self.CARD_DARK, row_r, border_radius=4)
+                wc_s = acc_font.render(str(w_counts[key_lbl]), True, self.TEXT if w_counts[key_lbl] > 0 else self.MUTED)
+                bc_s = acc_font.render(str(b_counts[key_lbl]), True, self.TEXT if b_counts[key_lbl] > 0 else self.MUTED)
+                mid_s = tiny.render(disp_lbl, True, col)
+                screen.blit(wc_s, (986 - wc_s.get_width() // 2, sy + 3))
+                screen.blit(mid_s, mid_s.get_rect(center=(1110, sy + 9)))
+                screen.blit(bc_s, (1234 - bc_s.get_width() // 2, sy + 3))
+                sy += 20
+
+        else:
+            # Chế độ xem "Hội đồng AI" (So sánh đề xuất của nhiều Agent trên cùng thế cờ)
+            council_card = pygame.Rect(952, 90, 316, 332)
+            pygame.draw.rect(screen, self.SURFACE, council_card, border_radius=9)
+            pygame.draw.rect(screen, self.BORDER, council_card, 1, border_radius=9)
+            screen.blit(font.render("HỘI ĐỒNG AI ĐỀ XUẤT (Click để chọn Agent)", True, self.ACCENT), (962, 98))
+
+            rows = self.analysis_multi_results.get(fen, [])
+            if not rows:
+                busy = self.analysis_multi_future is not None and not self.analysis_multi_future.done()
+                txt = "Đang chạy L2, L3, L4, L5, L7, L8..." if busy else "Bấm 'So sánh Hội đồng AI' để đối chiếu."
+                screen.blit(small.render(txt, True, self.ACCENT if busy else self.MUTED), (966, 235))
+            else:
+                for r_i, item in enumerate(rows[:6]):
+                    ry = 124 + r_i * 46
+                    r_box = pygame.Rect(960, ry, 300, 40)
+                    is_curr = item.get("agent_id") == self.analysis_agent_id
+                    pygame.draw.rect(screen, self.SELECTED_BG if is_curr else self.CARD_DARK, r_box, border_radius=6)
+                    pygame.draw.rect(screen, self.ACCENT if is_curr else self.BORDER, r_box, 1, border_radius=6)
+                    ag_short = str(item.get("agent_name", "")).replace("Level", "L")[:18]
+                    screen.blit(small.render(ag_short, True, self.TEXT), (968, ry + 4))
+                    aid_i = str(item.get("agent_id", ""))
+                    lat_i = float(item.get("latency_ms", 0.0))
+                    if aid_i == "level3":
+                        sub_metric = f"d={item.get('depth', 0)} · {item.get('nodes', 0)}n · {lat_i:.0f}ms"
+                    elif aid_i in ("level4", "level7", "level8"):
+                        sub_metric = f"{item.get('simulations', 0)} sims · d={item.get('depth', 0)} · {lat_i:.0f}ms"
+                    elif aid_i == "level5":
+                        p_top = float(item.get("top_policy_prob", 0.0)) * 100.0
+                        sub_metric = f"P={p_top:.0f}% · 1-pass · {lat_i:.0f}ms"
+                    elif aid_i == "level2":
+                        sub_metric = f"6-Tier · {item.get('nodes', 0)}n · {lat_i:.0f}ms"
+                    else:
+                        sub_metric = f"{lat_i:.0f}ms"
+                    screen.blit(
+                        pygame.font.SysFont("consolas", 10).render(sub_metric, True, self.MUTED),
+                        (968, ry + 22),
+                    )
+                    mv_surf = mono.render(f"{item.get('best_san', '-')}", True, self.GREEN)
+                    ev_surf = mono.render(f"{item.get('display_eval', '0.00')}", True, self.ACCENT)
+                    screen.blit(mv_surf, (1145, ry + 11))
+                    screen.blit(ev_surf, (1252 - ev_surf.get_width(), ry + 11))
+
+        # DANH SÁCH NƯỚC ĐI CÓ THANH CUỘN (SCROLLABLE MOVE HISTORY)
+        screen.blit(font.render("MOVE HISTORY (Click nước đi để phân tích)", True, self.MUTED), (956, 430))
+        total_rows = (len(self.analysis_records) + 1) // 2
+        visible_rows = 8
+        max_scroll = max(0, total_rows - visible_rows)
+        self.analysis_history_scroll = max(0, min(max_scroll, self.analysis_history_scroll))
+
+        hist_card = pygame.Rect(952, 452, 316, 206)
+        pygame.draw.rect(screen, self.CARD_DARK, hist_card, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, hist_card, 1, border_radius=9)
+
+        y = 462
+        for vis_i in range(visible_rows):
+            turn_idx = self.analysis_history_scroll + vis_i
+            if turn_idx >= total_rows:
+                break
+            w_idx = turn_idx * 2
+            b_idx = w_idx + 1
+            row_rect = pygame.Rect(960, y - 4, 286, 22)
+            if turn_idx % 2 == 0:
+                pygame.draw.rect(screen, self.SURFACE, row_rect, border_radius=5)
+            screen.blit(mono.render(f"{turn_idx + 1}.", True, self.MUTED), (966, y))
+
+            # Nước Trắng + nhãn đánh giá (nếu đã quét)
+            w_ply = w_idx + 1
+            w_grade = self.analysis_move_grades.get(w_ply)
+            w_badge = f" {w_grade['badge']}" if w_grade else ""
+            w_col = w_grade["color"] if w_grade else (self.ACCENT if self.analysis_index == w_ply else self.TEXT)
+            w_box = pygame.Rect(1002, y - 3, 88, 20)
+            if self.analysis_index == w_ply:
+                pygame.draw.rect(screen, self.SELECTED_BG, w_box, border_radius=4)
+                pygame.draw.rect(screen, self.ACCENT, w_box, 1, border_radius=4)
+            screen.blit(mono.render(f"{self.analysis_records[w_idx].san}{w_badge}"[:10], True, w_col), (1008, y))
+
+            # Nước Đen + nhãn đánh giá (nếu có)
+            if b_idx < len(self.analysis_records):
+                b_ply = b_idx + 1
+                b_grade = self.analysis_move_grades.get(b_ply)
+                b_badge = f" {b_grade['badge']}" if b_grade else ""
+                b_col = b_grade["color"] if b_grade else (self.ACCENT if self.analysis_index == b_ply else self.TEXT)
+                b_box = pygame.Rect(1094, y - 3, 88, 20)
+                if self.analysis_index == b_ply:
+                    pygame.draw.rect(screen, self.SELECTED_BG, b_box, border_radius=4)
+                    pygame.draw.rect(screen, self.ACCENT, b_box, 1, border_radius=4)
+                screen.blit(mono.render(f"{self.analysis_records[b_idx].san}{b_badge}"[:10], True, b_col), (1100, y))
+
+            # Điểm lượng giá ở cột cuối dòng
+            row_ev = self.analysis_ply_evals.get(min(len(self.analysis_records), b_idx + 1), 0.0)
+            ev_lbl = pygame.font.SysFont("consolas", 10).render(f"{row_ev:+.1f}", True, self.MUTED)
+            screen.blit(ev_lbl, (1240 - ev_lbl.get_width(), y + 2))
+            y += 23
+
+        # Thanh cuộn dọc bên phải Move History
+        sb_track = pygame.Rect(1254, 458, 8, 192)
+        pygame.draw.rect(screen, self.CLOCK_BG, sb_track, border_radius=4)
+        if total_rows > visible_rows:
+            th_h = max(24, int(sb_track.height * (visible_rows / float(total_rows))))
+            th_y = sb_track.y + int((sb_track.height - th_h) * (self.analysis_history_scroll / float(max(1, max_scroll))))
+            pygame.draw.rect(screen, self.ACCENT, pygame.Rect(sb_track.x, th_y, 8, th_h), border_radius=4)
+        else:
+            pygame.draw.rect(screen, self.PANEL_3, sb_track, border_radius=4)
+
+        # Hàng nút điều hướng Replay dưới cùng cột phải
+        replay_y = 675
+        labels = ["|<", "<", "AI", ">", ">|"]
+        for index, label in enumerate(labels):
+            b_rect = pygame.Rect(952 + index * 64, replay_y, 58, 34)
+            is_ai_btn = index == 2
+            pygame.draw.rect(screen, self.SELECTED_BG if is_ai_btn else self.SURFACE, b_rect, border_radius=7)
+            pygame.draw.rect(screen, self.ACCENT if is_ai_btn else self.BORDER, b_rect, 1, border_radius=7)
+            l_surf = mono.render(label, True, self.ACCENT if is_ai_btn else self.TEXT)
+            screen.blit(l_surf, l_surf.get_rect(center=b_rect.center))
+
+    # =========================================================================
+    # SUB-MODE TRONG TAB ANALYSIS: MÔ PHỎNG TƯ DUY AI (EXPLAINABLE AI VISUALIZER)
+    # =========================================================================
+
+    def _enter_thinking_submode(self, force: bool = False) -> None:
+        self.analysis_submode = "thinking"
+        self.analysis_dropdown_open = None
+        self.thinking_dropdown_open = False
+        self.thinking_pv_preview_plies = 0
+        self._trigger_thinking_trace(force=force)
+
+    def _trigger_thinking_trace(self, force: bool = False) -> None:
+        fen = str(self.analysis_env.render("fen"))
+        agent_id = self.analysis_agent_id
+        key = self._current_analysis_cache_key(fen, agent_id)
+
+        # Single Source of Truth: ưu tiên lấy trực tiếp vết tư duy đã ghi từ lượt chạy của Tab Analysis (0ms, 100% đồng nhất)
+        if not force and key in self.analysis_cache:
+            cached = self.analysis_cache[key]
+            cached_trace = cached.get("reasoning_trace")
+            if cached_trace is not None:
+                self.thinking_trace = cached_trace
+                self.thinking_step_idx = 0
+                self.thinking_pv_preview_plies = 0
+                self.thinking_playing = len(cached_trace.steps) > 1
+                self.thinking_last_tick = time.perf_counter()
+                self.thinking_status = cached_trace.summary
+                return
+
+        # Nếu Tab Analysis đang chạy dở đúng thế cờ + Agent + ngân sách này, chờ kết quả chung chứ không chạy trùng
+        if (
+            not force
+            and self.analysis_future is not None
+            and not self.analysis_future.done()
+            and self.analysis_future_key == key
+        ):
+            self.thinking_playing = False
+            self.thinking_trace = None
+            self.thinking_step_idx = 0
+            self.thinking_pv_preview_plies = 0
+            self.thinking_status = f"Đang đồng bộ kết quả từ {agent_id.upper()}..."
+            return
+
+        if self.thinking_future is not None and not self.thinking_future.done():
+            if self.thinking_future_key == key and not force:
+                return
+
+        played_next = (
+            self.analysis_records[self.analysis_index].action
+            if self.analysis_index < len(self.analysis_records)
+            else None
+        )
+        b_mode = self.analysis_budget_mode
+        t_lim = self.analysis_time_limit
+        w_lim = self.analysis_workload
+
+        self.thinking_playing = False
+        self.thinking_trace = None
+        self.thinking_step_idx = 0
+        self.thinking_pv_preview_plies = 0
+        self.thinking_future_key = key
+        self.thinking_status = f"Đang chạy {agent_id.upper()} & ghi vết tư duy thật..."
+
+        self.thinking_future = self.analysis_executor.submit(
+            self._evaluate_position_with_agent,
+            fen,
+            agent_id,
+            b_mode,
+            t_lim,
+            w_lim,
+            None,
+            True,
+        )
+
+    def _handle_thinking_key(self, key: int, pygame: Any) -> bool:
+        if key == pygame.K_ESCAPE:
+            if self.thinking_dropdown_open:
+                self.thinking_dropdown_open = False
+            else:
+                self.analysis_submode = "review"
+                self.thinking_playing = False
+            return True
+        if key == pygame.K_f:
+            self.flipped = not self.flipped
+            return True
+        if self.thinking_trace is None or not self.thinking_trace.steps:
+            return True
+        total = len(self.thinking_trace.steps)
+        if key == pygame.K_SPACE:
+            if self.thinking_step_idx >= total - 1:
+                self.thinking_step_idx = 0
+            self.thinking_playing = not self.thinking_playing
+            self.thinking_last_tick = time.perf_counter()
+        elif key == pygame.K_LEFT:
+            self.thinking_playing = False
+            self.thinking_step_idx = max(0, self.thinking_step_idx - 1)
+            self.thinking_pv_preview_plies = 0
+        elif key == pygame.K_RIGHT:
+            self.thinking_playing = False
+            self.thinking_step_idx = min(total - 1, self.thinking_step_idx + 1)
+            self.thinking_pv_preview_plies = 0
+        elif key == pygame.K_HOME:
+            self.thinking_playing = False
+            self.thinking_step_idx = 0
+            self.thinking_pv_preview_plies = 0
+        elif key == pygame.K_END:
+            self.thinking_playing = False
+            self.thinking_step_idx = total - 1
+            self.thinking_pv_preview_plies = 0
+        return True
+
+    def _handle_thinking_click(self, x: int, y: int) -> None:
+        # 1. Dropdown chọn Agent trong thanh điều khiển trên cùng của Thinking Sub-mode
+        if self.thinking_dropdown_open:
+            drop_x, drop_y, drop_w, row_h, vis_rows = 382, 86, 214, 30, 5
+            list_h = row_h * vis_rows
+            agents = list_full_board_agents()
+            max_sc = max(0, len(agents) - vis_rows)
+            if drop_x <= x <= drop_x + drop_w and drop_y <= y <= drop_y + list_h:
+                if x >= drop_x + drop_w - 14 and max_sc > 0:
+                    ratio = max(0.0, min(1.0, (y - drop_y) / float(list_h)))
+                    self.thinking_dropdown_scroll = round(ratio * max_sc)
+                    return
+                idx = self.thinking_dropdown_scroll + (y - drop_y) // row_h
+                if 0 <= idx < len(agents):
+                    self.analysis_agent_id = agents[idx]
+                    self.thinking_dropdown_open = False
+                    self._trigger_thinking_trace()
+                    return
+            self.thinking_dropdown_open = False
+            return
+
+        # 2. Thanh điều khiển trên cùng (y: 52..84)
+        if 52 <= y <= 84:
+            # Chuyển về chế độ Phân tích ván đấu
+            if 14 <= x <= 186:
+                self.analysis_submode = "review"
+                self.thinking_playing = False
+                return
+            # Mở dropdown chọn Agent để so sánh cách tư duy giữa các cấp L1..L8
+            if 382 <= x <= 596:
+                self.thinking_dropdown_open = True
+                agents = list_full_board_agents()
+                c_idx = agents.index(self.analysis_agent_id) if self.analysis_agent_id in agents else 0
+                self.thinking_dropdown_scroll = max(0, min(max(0, len(agents) - 5), c_idx - 1))
+                return
+            # Các nút phát lại: |< | < | Play/Pause | > | >|
+            if 608 <= x <= 828 and self.thinking_trace is not None and self.thinking_trace.steps:
+                total = len(self.thinking_trace.steps)
+                b_idx = (x - 608) // 44
+                if b_idx == 0:
+                    self.thinking_playing = False
+                    self.thinking_step_idx = 0
+                    self.thinking_pv_preview_plies = 0
+                elif b_idx == 1:
+                    self.thinking_playing = False
+                    self.thinking_step_idx = max(0, self.thinking_step_idx - 1)
+                    self.thinking_pv_preview_plies = 0
+                elif b_idx == 2:
+                    if self.thinking_step_idx >= total - 1:
+                        self.thinking_step_idx = 0
+                    self.thinking_playing = not self.thinking_playing
+                    self.thinking_last_tick = time.perf_counter()
+                elif b_idx == 3:
+                    self.thinking_playing = False
+                    self.thinking_step_idx = min(total - 1, self.thinking_step_idx + 1)
+                    self.thinking_pv_preview_plies = 0
+                elif b_idx == 4:
+                    self.thinking_playing = False
+                    self.thinking_step_idx = total - 1
+                    self.thinking_pv_preview_plies = 0
+                return
+            # Tốc độ phát: 0.5x | 1x | 2x | 4x
+            if 840 <= x <= 1000:
+                speeds = [0.5, 1.0, 2.0, 4.0]
+                s_idx = (x - 840) // 40
+                if 0 <= s_idx < len(speeds):
+                    self.thinking_speed = speeds[s_idx]
+                return
+            # Nút Chạy lại mô phỏng
+            if 1012 <= x <= 1134:
+                self._trigger_thinking_trace(force=True)
+                return
+            # Nút Đảo bàn cờ
+            if 1142 <= x <= 1266:
+                self.flipped = not self.flipped
+                return
+
+        # 3. Thanh Timeline Scrubber (y: 96..126, x: 14..1266) -> click để nhảy tới bước bất kỳ
+        if 96 <= y <= 126 and 14 <= x <= 1266 and self.thinking_trace is not None and self.thinking_trace.steps:
+            total = len(self.thinking_trace.steps)
+            if total > 1:
+                ratio = max(0.0, min(1.0, (x - 320) / float(max(1, 1250 - 320))))
+                if x >= 310:
+                    self.thinking_playing = False
+                    self.thinking_step_idx = round(ratio * (total - 1))
+                    self.thinking_pv_preview_plies = 0
+            return
+
+        # 4. Click trên các nút PV Pills (xem trước thế cờ tưởng tượng của Alpha-Beta / MCTS)
+        if self.thinking_trace is not None and self.thinking_trace.steps:
+            step = self.thinking_trace.steps[min(self.thinking_step_idx, len(self.thinking_trace.steps) - 1)]
+            pv_sans = step.payload.get("pv_sans") or []
+            if pv_sans and 18 <= x <= 448 and 710 <= y <= 738:
+                if 18 <= x <= 86:
+                    self.thinking_pv_preview_plies = 0
+                else:
+                    p_idx = (x - 92) // 74 + 1
+                    if 1 <= p_idx <= min(4, len(pv_sans)):
+                        self.thinking_pv_preview_plies = p_idx
+                return
+
+    @staticmethod
+    def _wrap_text_lines(text: str, font: Any, max_width: int, max_lines: int = 5) -> list[str]:
+        words = text.split()
+        lines: list[str] = []
+        current = ""
+        for word in words:
+            trial = f"{current} {word}".strip()
+            if font.size(trial)[0] <= max_width:
+                current = trial
+            else:
+                if current:
+                    lines.append(current)
+                current = word
+                if len(lines) >= max_lines - 1:
+                    break
+        if current and len(lines) < max_lines:
+            lines.append(current)
+        return lines
+
+    def _draw_thinking_arrow(
+        self,
+        screen: Any,
+        pygame: Any,
+        board_x: int,
+        board_y: int,
+        board_size: int,
+        from_sq: int,
+        to_sq: int,
+        color: tuple[int, int, int, int],
+        width: int = 9,
+        label: str = "",
+    ) -> None:
+        import math
+
+        tile = board_size // 8
+        fx, fy = self._screen_square(from_sq)
+        tx, ty = self._screen_square(to_sq)
+        start_x = board_x + fx * tile + tile // 2
+        start_y = board_y + fy * tile + tile // 2
+        end_x = board_x + tx * tile + tile // 2
+        end_y = board_y + ty * tile + tile // 2
+        dx, dy = end_x - start_x, end_y - start_y
+        dist = math.hypot(dx, dy)
+        if dist < 4.0:
+            return
+        ux, uy = dx / dist, dy / dist
+        px, py = -uy, ux
+        head_len = 18.0
+        head_half_w = 11.5
+        half_shaft = width / 2.0
+        shaft_end_x = end_x - ux * head_len
+        shaft_end_y = end_y - uy * head_len
+
+        overlay = pygame.Surface(self.WINDOW_SIZE, pygame.SRCALPHA)
+        shaft_pts = [
+            (start_x + px * half_shaft, start_y + py * half_shaft),
+            (shaft_end_x + px * half_shaft, shaft_end_y + py * half_shaft),
+            (shaft_end_x - px * half_shaft, shaft_end_y - py * half_shaft),
+            (start_x - px * half_shaft, start_y - py * half_shaft),
+        ]
+        head_pts = [
+            (end_x, end_y),
+            (shaft_end_x + px * head_half_w, shaft_end_y + py * head_half_w),
+            (shaft_end_x - px * head_half_w, shaft_end_y - py * head_half_w),
+        ]
+        pygame.draw.polygon(overlay, color, shaft_pts)
+        pygame.draw.polygon(overlay, color, head_pts)
+        pygame.draw.circle(overlay, color, (int(start_x), int(start_y)), int(half_shaft))
+        screen.blit(overlay, (0, 0))
+
+        if label:
+            badge_font = pygame.font.SysFont("consolas", 10, bold=True)
+            lbl_s = badge_font.render(label, True, (255, 255, 255))
+            mid_x = int(start_x * 0.38 + end_x * 0.62)
+            mid_y = int(start_y * 0.38 + end_y * 0.62)
+            pill = pygame.Rect(0, 0, lbl_s.get_width() + 8, 16)
+            pill.center = (mid_x, mid_y)
+            pygame.draw.rect(screen, (15, 23, 38), pill, border_radius=4)
+            pygame.draw.rect(screen, color[:3], pill, 1, border_radius=4)
+            screen.blit(lbl_s, lbl_s.get_rect(center=pill.center))
+
+    def _draw_thinking_board(
+        self,
+        screen: Any,
+        pygame: Any,
+        board_x: int,
+        board_y: int,
+        board_size: int,
+        fen: str,
+        heatmap: dict[int, float],
+        arrows: list[dict[str, Any]],
+    ) -> None:
+        import chess
+
+        tile = board_size // 8
+        frame = pygame.Rect(board_x - 3, board_y - 3, board_size + 6, board_size + 6)
+        pygame.draw.rect(screen, self.CARD_DARK, frame, border_radius=5)
+        pygame.draw.rect(screen, self.BORDER_STRONG, frame, 2, border_radius=5)
+
+        board = chess.Board(fen)
+        pieces_sprites = self._get_mini_pieces(pygame, max(20, tile - 6))
+
+        for sq in range(64):
+            sx, sy = self._screen_square(sq)
+            rect = pygame.Rect(board_x + sx * tile, board_y + sy * tile, tile, tile)
+            color = self.LIGHT if (sx + sy) % 2 == 0 else self.DARK
+            pygame.draw.rect(screen, color, rect)
+
+            # Vẽ lớp Heatmap (bản đồ nhiệt xác suất Policy / kiểm soát trung tâm)
+            if sq in heatmap:
+                intensity = max(0.0, min(1.0, float(heatmap[sq])))
+                ov = pygame.Surface((tile, tile), pygame.SRCALPHA)
+                if intensity > 0.65:
+                    h_col = (249, 115, 22, int(90 + 115 * intensity))
+                elif intensity > 0.35:
+                    h_col = (250, 204, 21, int(75 + 100 * intensity))
+                else:
+                    h_col = (56, 189, 248, int(65 + 85 * intensity))
+                ov.fill(h_col)
+                screen.blit(ov, rect.topleft)
+
+            pc = board.piece_at(sq)
+            if pc is not None:
+                sym = pc.symbol()
+                sp = pieces_sprites.get(sym)
+                if sp is not None:
+                    screen.blit(sp, sp.get_rect(center=rect.center))
+                else:
+                    gf = pygame.font.SysFont("segoeuisymbol", max(22, tile - 10))
+                    glyph = {
+                        "K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙",
+                        "k": "♚", "q": "♛", "r": "♜", "b": "♝", "n": "♞", "p": "♟",
+                    }[sym]
+                    t_s = gf.render(glyph, True, (245, 248, 250) if sym.isupper() else (25, 32, 42))
+                    screen.blit(t_s, t_s.get_rect(center=rect.center))
+
+        # Tọa độ bàn cờ a-h / 1-8
+        c_font = pygame.font.SysFont("segoeui", 10, bold=True)
+        files = "abcdefgh" if not self.flipped else "hgfedcba"
+        ranks = "12345678" if self.flipped else "87654321"
+        for i, f_ch in enumerate(files):
+            col_c = self.DARK if (i + 7) % 2 == 0 else self.LIGHT
+            lbl = c_font.render(f_ch, True, col_c)
+            screen.blit(lbl, (board_x + i * tile + tile - 11, board_y + board_size - 13))
+        for i, r_ch in enumerate(ranks):
+            col_c = self.DARK if i % 2 == 0 else self.LIGHT
+            lbl = c_font.render(r_ch, True, col_c)
+            screen.blit(lbl, (board_x + 3, board_y + i * tile + 2))
+
+        # Vẽ danh sách mũi tên tư duy
+        for arr in arrows:
+            self._draw_thinking_arrow(
+                screen,
+                pygame,
+                board_x,
+                board_y,
+                board_size,
+                arr["from_sq"],
+                arr["to_sq"],
+                arr["color"],
+                width=int(arr.get("width", 9)),
+                label=str(arr.get("label", "")),
+            )
+
+    def _draw_thinking_submode(self, screen: Any, pygame: Any) -> None:
+        import chess
+
+        self._draw_background_layer(screen, pygame, pygame.Rect(0, self.TAB_HEIGHT, 1280, 716))
+        font = pygame.font.SysFont("segoeui", 14, bold=True)
+        sec_font = pygame.font.SysFont("segoeui", 13, bold=True)
+        small = pygame.font.SysFont("segoeui", 12)
+        mono = pygame.font.SysFont("consolas", 12, bold=True)
+
+        # --- 1. THANH ĐIỀU KHIỂN TRÊN CÙNG (y: 44..92) ---
+        top_bar = pygame.Rect(0, self.TAB_HEIGHT, 1280, 48)
+        pygame.draw.rect(screen, self.SIDEBAR, top_bar)
+        pygame.draw.line(screen, self.BORDER, (0, 91), (1280, 91), 1)
+
+        # Nút chuyển đổi Sub-mode: [<- Phân tích ván đấu] | [Mô phỏng tư duy AI]
+        back_btn = pygame.Rect(14, 52, 172, 32)
+        active_pill = pygame.Rect(192, 52, 176, 32)
+        pygame.draw.rect(screen, self.SURFACE, back_btn, border_radius=7)
+        pygame.draw.rect(screen, self.BORDER, back_btn, 1, border_radius=7)
+        b_lbl = small.render("← Phân tích ván đấu [T]", True, self.TEXT)
+        screen.blit(b_lbl, b_lbl.get_rect(center=back_btn.center))
+
+        pygame.draw.rect(screen, self.SELECTED_BG, active_pill, border_radius=7)
+        pygame.draw.rect(screen, self.GREEN, active_pill, 2, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "eclipse", 14, self.GREEN,
+            sec_font.render("Mô phỏng tư duy AI", True, self.GREEN),
+            center_rect=active_pill, gap=6,
+        )
+
+        # Hộp chọn Agent ngay trong thanh điều khiển
+        short_names = {
+            "level1": "L1 · Random",
+            "level2": "L2 · Heuristic 6-Tier",
+            "level3": "L3 · Alpha-Beta + TT",
+            "level4": "L4 · MCTS Pure UCT",
+            "level5": "L5 · Supervised ResNet",
+            "level7": "L7 · Guided MCTS PUCT",
+            "level8": "L8 · AlphaZero Self-Play",
+        }
+        ag_box = pygame.Rect(382, 52, 214, 32)
+        pygame.draw.rect(screen, self.SELECTED_BG if self.thinking_dropdown_open else self.SURFACE, ag_box, border_radius=7)
+        pygame.draw.rect(screen, self.ACCENT if self.thinking_dropdown_open else self.BORDER_STRONG, ag_box, 1, border_radius=7)
+        self._blit_icon_text(
+            screen, pygame, "bot", 14, self.ACCENT,
+            small.render(short_names.get(self.analysis_agent_id, self.analysis_agent_id), True, self.TEXT),
+            pos=(392, 60), gap=6,
+        )
+        screen.blit(small.render("▲" if self.thinking_dropdown_open else "▼", True, self.ACCENT), (578, 60))
+
+        # Cụm nút phát lại (Playback): |< | < | Play/Pause | > | >|
+        play_lbl = "||" if self.thinking_playing else "▶"
+        for idx, lbl in enumerate(("|<", "<", play_lbl, ">", ">|")):
+            pb = pygame.Rect(608 + idx * 44, 52, 40, 32)
+            is_play = idx == 2
+            pygame.draw.rect(
+                screen,
+                self.SELECTED_BG if (is_play and self.thinking_playing) else self.SURFACE,
+                pb,
+                border_radius=6,
+            )
+            pygame.draw.rect(
+                screen,
+                self.GREEN if (is_play and self.thinking_playing) else self.BORDER,
+                pb,
+                2 if (is_play and self.thinking_playing) else 1,
+                border_radius=6,
+            )
+            t_s = mono.render(lbl, True, self.GREEN if (is_play and self.thinking_playing) else self.TEXT)
+            screen.blit(t_s, t_s.get_rect(center=pb.center))
+
+        # Tốc độ phát: 0.5x | 1x | 2x | 4x
+        for idx, spd in enumerate((0.5, 1.0, 2.0, 4.0)):
+            sb = pygame.Rect(840 + idx * 40, 52, 36, 32)
+            sel = abs(self.thinking_speed - spd) < 0.01
+            pygame.draw.rect(screen, self.SELECTED_BG if sel else self.SURFACE, sb, border_radius=6)
+            pygame.draw.rect(screen, self.ACCENT if sel else self.BORDER, sb, 1, border_radius=6)
+            s_lbl = f"{spd:g}x"
+            t_s = mono.render(s_lbl, True, self.ACCENT if sel else self.MUTED)
+            screen.blit(t_s, t_s.get_rect(center=sb.center))
+
+        # Nút Chạy lại & Đảo bàn
+        rerun_btn = pygame.Rect(1012, 52, 122, 32)
+        flip_btn = pygame.Rect(1142, 52, 124, 32)
+        pygame.draw.rect(screen, self.ACCENT, rerun_btn, border_radius=6)
+        r_s = small.render("Chạy lại mô phỏng", True, self.ACCENT_TEXT)
+        screen.blit(r_s, r_s.get_rect(center=rerun_btn.center))
+
+        pygame.draw.rect(screen, self.SURFACE, flip_btn, border_radius=6)
+        pygame.draw.rect(screen, self.BORDER, flip_btn, 1, border_radius=6)
+        f_s = small.render("Đảo bàn cờ [F]", True, self.TEXT)
+        screen.blit(f_s, f_s.get_rect(center=flip_btn.center))
+
+        # --- 2. THANH TIMELINE SCRUBBER (y: 96..126) ---
+        tl_box = pygame.Rect(14, 96, 1252, 30)
+        pygame.draw.rect(screen, self.PANEL, tl_box, border_radius=7)
+        pygame.draw.rect(screen, self.BORDER, tl_box, 1, border_radius=7)
+
+        trace = self.thinking_trace
+        if trace is None or not trace.steps:
+            busy = self.thinking_future is not None and not self.thinking_future.done()
+            msg = self.thinking_status if busy else "Chưa có dữ liệu mô phỏng. Bấm 'Chạy lại mô phỏng'."
+            screen.blit(sec_font.render(msg, True, self.ACCENT if busy else self.MUTED), (28, 102))
+            # Vẽ bàn cờ chờ ở bên trái
+            self._draw_thinking_board(
+                screen, pygame, 26, 140, 416, str(self.analysis_env.render("fen")), {}, []
+            )
+            wait_panel = pygame.Rect(468, 136, 798, 610)
+            pygame.draw.rect(screen, self.PANEL, wait_panel, border_radius=10)
+            pygame.draw.rect(screen, self.BORDER, wait_panel, 1, border_radius=10)
+            w_t = font.render(msg, True, self.ACCENT if busy else self.MUTED)
+            screen.blit(w_t, w_t.get_rect(center=wait_panel.center))
+        else:
+            total_steps = len(trace.steps)
+            self.thinking_step_idx = max(0, min(total_steps - 1, self.thinking_step_idx))
+            step = trace.steps[self.thinking_step_idx]
+
+            # Nhãn pha (Phase Badge) + bộ đếm bước
+            phase_colors = {
+                "INIT": self.ACCENT,
+                "TIER_SCAN": (56, 189, 248),
+                "CONFLICT": (249, 115, 22),
+                "ID_DEPTH": (167, 139, 250),
+                "NODE_EVAL": (56, 189, 248),
+                "BETA_CUTOFF": (239, 68, 68),
+                "PV_UPDATE": (74, 222, 128),
+                "TENSOR": (167, 139, 250),
+                "POLICY_HEAD": (56, 189, 248),
+                "VALUE_HEAD": (74, 222, 128),
+                "SELECTION": (56, 189, 248),
+                "EXPANSION": (167, 139, 250),
+                "NN_EVAL": (56, 189, 248),
+                "BACKPROP": (245, 158, 11),
+                "RANDOM_DRAW": (148, 163, 184),
+                "DECISION": (74, 222, 128),
+            }
+            p_col = phase_colors.get(step.phase, self.ACCENT)
+            badge_r = pygame.Rect(22, 101, 116, 20)
+            pygame.draw.rect(screen, self.CLOCK_BG, badge_r, border_radius=5)
+            pygame.draw.rect(screen, p_col, badge_r, 1, border_radius=5)
+            b_t = pygame.font.SysFont("consolas", 11, bold=True).render(step.phase, True, p_col)
+            screen.blit(b_t, b_t.get_rect(center=badge_r.center))
+
+            step_cnt = mono.render(f"Bước {self.thinking_step_idx + 1}/{total_steps}", True, self.TEXT)
+            screen.blit(step_cnt, (150, 104))
+            screen.blit(small.render("Click thanh để tua:", True, self.MUTED), (218, 103))
+
+            # Thanh trượt tiến trình các bước tư duy
+            track_x, track_w, track_y = 326, 922, 111
+            pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(track_x, track_y - 3, track_w, 6), border_radius=3)
+            ratio = self.thinking_step_idx / float(max(1, total_steps - 1))
+            fill_w = int(track_w * ratio)
+            if fill_w > 0:
+                pygame.draw.rect(screen, p_col, pygame.Rect(track_x, track_y - 3, fill_w, 6), border_radius=3)
+            for i in range(total_steps):
+                dx = track_x + int(track_w * (i / float(max(1, total_steps - 1))))
+                dot_c = p_col if i <= self.thinking_step_idx else self.BORDER_STRONG
+                pygame.draw.circle(screen, dot_c, (dx, track_y), 5 if i == self.thinking_step_idx else 3)
+
+            # --- 3. CỘT TRÁI: BÀN CỜ TƯ DUY (416×416) & KHUNG GIẢI THÍCH ---
+            left_card = pygame.Rect(14, 134, 440, 612)
+            pygame.draw.rect(screen, self.SIDEBAR, left_card, border_radius=10)
+            pygame.draw.rect(screen, self.BORDER, left_card, 1, border_radius=10)
+
+            # Tính thế cờ hiển thị: nếu người dùng đang bấm xem trước nước PV tưởng tượng thì đẩy bước trên bàn cờ
+            display_fen = step.preview_fen
+            display_arrows = step.arrows
+            display_heat = step.heatmap
+            pv_sans = step.payload.get("pv_sans") or []
+            if self.thinking_pv_preview_plies > 0 and pv_sans:
+                try:
+                    b_pv = chess.Board(step.preview_fen)
+                    last_pv_mv = None
+                    for san_s in pv_sans[: self.thinking_pv_preview_plies]:
+                        mv_p = b_pv.parse_san(san_s)
+                        b_pv.push(mv_p)
+                        last_pv_mv = mv_p
+                    display_fen = b_pv.fen()
+                    display_heat = {}
+                    display_arrows = (
+                        [
+                            {
+                                "from_sq": last_pv_mv.from_square,
+                                "to_sq": last_pv_mv.to_square,
+                                "color": (56, 189, 248, 220),
+                                "width": 10,
+                                "label": f"PV#{self.thinking_pv_preview_plies}",
+                            }
+                        ]
+                        if last_pv_mv is not None
+                        else []
+                    )
+                except Exception:
+                    pass
+
+            self._draw_thinking_board(screen, pygame, 26, 144, 416, display_fen, display_heat, display_arrows)
+
+            # Thẻ giải thích bằng ngôn ngữ tự nhiên phía dưới bàn cờ
+            exp_rect = pygame.Rect(24, 570, 420, 132)
+            pygame.draw.rect(screen, self.CARD_DARK, exp_rect, border_radius=8)
+            pygame.draw.rect(screen, p_col, exp_rect, 1, border_radius=8)
+            screen.blit(sec_font.render(step.title[:54], True, p_col), (34, 578))
+
+            wrapped = self._wrap_text_lines(step.explanation, small, 400, max_lines=4)
+            ey = 600
+            for ln in wrapped:
+                screen.blit(small.render(ln, True, self.TEXT), (34, ey))
+                ey += 19
+
+            # Dòng kết luận Best Move + Eval
+            foot_str = f"Kết luận {trace.agent_name}:  {trace.best_move_san} ({trace.best_move_uci})   |   Eval: {trace.eval_display}"
+            screen.blit(mono.render(foot_str[:54], True, self.GREEN), (34, 682))
+
+            # Thanh chọn xem trước thế cờ tưởng tượng theo PV (nếu có PV)
+            if pv_sans:
+                root_pill = pygame.Rect(24, 710, 62, 26)
+                is_r = self.thinking_pv_preview_plies == 0
+                pygame.draw.rect(screen, self.SELECTED_BG if is_r else self.SURFACE, root_pill, border_radius=5)
+                pygame.draw.rect(screen, self.ACCENT if is_r else self.BORDER, root_pill, 1, border_radius=5)
+                rt = small.render("Bàn gốc", True, self.ACCENT if is_r else self.MUTED)
+                screen.blit(rt, rt.get_rect(center=root_pill.center))
+                for p_i, san_s in enumerate(pv_sans[:4], start=1):
+                    pr = pygame.Rect(92 + (p_i - 1) * 74, 710, 68, 26)
+                    sel_p = self.thinking_pv_preview_plies == p_i
+                    pygame.draw.rect(screen, self.SELECTED_BG if sel_p else self.SURFACE, pr, border_radius=5)
+                    pygame.draw.rect(screen, self.GREEN if sel_p else self.BORDER, pr, 1, border_radius=5)
+                    pt = mono.render(f"{p_i}.{san_s}"[:8], True, self.GREEN if sel_p else self.TEXT)
+                    screen.blit(pt, pt.get_rect(center=pr.center))
+            else:
+                hint = small.render("Phím: [Space] Phát/Dừng · [←/→] Từng bước · [T] Về phân tích", True, self.MUTED)
+                screen.blit(hint, (26, 715))
+
+            # --- 4. CỘT PHẢI: KHUNG GIẢI PHẪU THUẬT TOÁN CHUYÊN BIỆT THEO HỌ AGENT ---
+            right_panel = pygame.Rect(468, 134, 798, 612)
+            pygame.draw.rect(screen, self.SIDEBAR, right_panel, border_radius=10)
+            pygame.draw.rect(screen, self.BORDER, right_panel, 1, border_radius=10)
+
+            if trace.family == "random":
+                self._draw_thinking_random(screen, pygame, right_panel, step, font, sec_font, small, mono)
+            elif trace.family == "heuristic":
+                self._draw_thinking_heuristic(screen, pygame, right_panel, step, font, sec_font, small, mono)
+            elif trace.family == "alphabeta":
+                self._draw_thinking_alphabeta(screen, pygame, right_panel, step, font, sec_font, small, mono)
+            elif trace.family == "neural":
+                self._draw_thinking_neural(screen, pygame, right_panel, step, font, sec_font, small, mono)
+            elif trace.family == "mcts":
+                self._draw_thinking_mcts(screen, pygame, right_panel, step, font, sec_font, small, mono)
+
+        # Vẽ Dropdown chọn Agent trên cùng nếu đang mở
+        if self.thinking_dropdown_open:
+            agents = list_full_board_agents()
+            vis_rows, row_h = 5, 30
+            d_rect = pygame.Rect(382, 86, 214, vis_rows * row_h)
+            pygame.draw.rect(screen, self.CARD_DARK, d_rect, border_radius=7)
+            pygame.draw.rect(screen, self.ACCENT, d_rect, 2, border_radius=7)
+            for r_i, aid in enumerate(agents[self.thinking_dropdown_scroll : self.thinking_dropdown_scroll + vis_rows]):
+                ir = pygame.Rect(386, 88 + r_i * row_h, 192, row_h - 4)
+                sel = aid == self.analysis_agent_id
+                if sel:
+                    pygame.draw.rect(screen, self.SELECTED_BG, ir, border_radius=5)
+                screen.blit(
+                    small.render(short_names.get(aid, aid), True, self.ACCENT if sel else self.TEXT),
+                    (ir.x + 8, ir.y + 5),
+                )
+            max_sc = max(1, len(agents) - vis_rows)
+            sb = pygame.Rect(584, 90, 6, vis_rows * row_h - 8)
+            pygame.draw.rect(screen, self.CLOCK_BG, sb, border_radius=3)
+            th_h = max(20, int(sb.height * (vis_rows / float(max(1, len(agents))))))
+            th_y = sb.y + int((sb.height - th_h) * (self.thinking_dropdown_scroll / float(max_sc)))
+            pygame.draw.rect(screen, self.ACCENT, pygame.Rect(sb.x, th_y, 6, th_h), border_radius=3)
+
+    def _draw_thinking_random(
+        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+    ) -> None:
+        x0, y0 = panel.x + 18, panel.y + 16
+        screen.blit(font.render("LEVEL 1 · RANDOM BASELINE (PHÂN PHỐI ĐỒNG ĐỀU 1/N)", True, self.ACCENT), (x0, y0))
+        payload = step.payload
+        legal_cnt = int(payload.get("legal_count", 0))
+        u_prob = float(payload.get("uniform_prob", 0.0))
+        pool = payload.get("pool", [])
+
+        info_box = pygame.Rect(x0, y0 + 30, panel.width - 36, 56)
+        pygame.draw.rect(screen, self.CARD_DARK, info_box, border_radius=8)
+        pygame.draw.rect(screen, self.BORDER, info_box, 1, border_radius=8)
+        screen.blit(
+            sec_font.render(
+                f"Tổng số nước hợp lệ: {legal_cnt}   ·   Xác suất mỗi nước: P = 1/{max(1, legal_cnt)} = {u_prob * 100:.2f}%",
+                True,
+                self.TEXT,
+            ),
+            (info_box.x + 14, info_box.y + 10),
+        )
+        screen.blit(
+            small.render(
+                "Không sử dụng hàm lượng giá, không xây cây tìm kiếm, không học mạng nơ-ron.",
+                True,
+                self.MUTED,
+            ),
+            (info_box.x + 14, info_box.y + 32),
+        )
+
+        # Biểu đồ thanh phân phối đều của tập nước đi hợp lệ
+        y = y0 + 106
+        for item in pool[:12]:
+            is_sel = bool(item.get("selected", False))
+            row_r = pygame.Rect(x0, y, panel.width - 36, 32)
+            pygame.draw.rect(screen, self.SELECTED_BG if is_sel else self.SURFACE, row_r, border_radius=6)
+            pygame.draw.rect(screen, self.GREEN if is_sel else self.BORDER, row_r, 2 if is_sel else 1, border_radius=6)
+            screen.blit(mono.render(f"{item['san']:<8} ({item['uci']})", True, self.GREEN if is_sel else self.TEXT), (row_r.x + 12, row_r.y + 8))
+            bar_bg = pygame.Rect(row_r.x + 175, row_r.y + 10, 450, 12)
+            pygame.draw.rect(screen, self.CLOCK_BG, bar_bg, border_radius=5)
+            bar_w = max(8, int(450 * min(1.0, u_prob * 4.0)))
+            pygame.draw.rect(screen, self.GREEN if is_sel else self.ACCENT, pygame.Rect(bar_bg.x, bar_bg.y, bar_w, 12), border_radius=5)
+            tag = "ĐƯỢC CHỌN" if is_sel else f"{u_prob * 100:.1f}%"
+            t_s = mono.render(tag, True, self.GREEN if is_sel else self.MUTED)
+            screen.blit(t_s, (row_r.right - t_s.get_width() - 12, row_r.y + 8))
+            y += 38
+
+    def _draw_thinking_heuristic(
+        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+    ) -> None:
+        x0, y0 = panel.x + 18, panel.y + 16
+        screen.blit(font.render("LEVEL 2 · PHỄU 6 TẦNG LUẬT HEURISTIC & GIẢI QUYẾT XUNG ĐỘT", True, self.ACCENT), (x0, y0))
+        payload = step.payload
+        tier_counts = payload.get("tier_counts", {})
+        candidates = payload.get("candidates", [])
+        conflicts = payload.get("conflicts", [])
+        active_san = payload.get("active_san")
+        active_tier = payload.get("active_tier")
+
+        # 1. Phễu 6 tầng ưu tiên (T1 -> T6)
+        tier_meta = [
+            (1, "T1 · Mate-1", (74, 222, 128)),
+            (2, "T2 · SEE/Promo", (56, 189, 248)),
+            (3, "T3 · Positional", (163, 230, 53)),
+            (4, "T4 · Avoid Rep", (250, 204, 21)),
+            (5, "T5 · Avoid Stale", (249, 115, 22)),
+            (6, "T6 · Avoid Mate", (239, 68, 68)),
+        ]
+        card_w = 122
+        for idx, (t_num, t_lbl, t_col) in enumerate(tier_meta):
+            bx = x0 + idx * (card_w + 6)
+            by = y0 + 28
+            cnt = int(tier_counts.get(t_num, 0))
+            is_act = active_tier == t_num
+            cr = pygame.Rect(bx, by, card_w, 56)
+            pygame.draw.rect(screen, self.SELECTED_BG if is_act else self.CARD_DARK, cr, border_radius=7)
+            pygame.draw.rect(screen, t_col if (is_act or cnt > 0) else self.BORDER, cr, 2 if is_act else 1, border_radius=7)
+            screen.blit(small.render(t_lbl, True, t_col if cnt > 0 else self.MUTED), (bx + 8, by + 6))
+            c_txt = font.render(f"{cnt} nước", True, self.TEXT if cnt > 0 else self.MUTED)
+            screen.blit(c_txt, (bx + 8, by + 28))
+
+        # 2. Bảng giải trình điểm thành phần của Top ứng viên
+        screen.blit(sec_font.render("BẢNG PHÂN RÃ ĐIỂM THÀNH PHẦN (TOP 8 ỨNG VIÊN)", True, self.MUTED), (x0, y0 + 96))
+        hdr = pygame.Rect(x0, y0 + 118, panel.width - 36, 26)
+        pygame.draw.rect(screen, self.PANEL_2, hdr, border_radius=6)
+        cols = [
+            ("Nước", x0 + 10),
+            ("Tier", x0 + 78),
+            ("Luật kích hoạt", x0 + 128),
+            ("Static", x0 + 312),
+            ("Center", x0 + 402),
+            ("Rủi ro SEE", x0 + 492),
+            ("Tổng điểm", x0 + 610),
+            ("Xung đột", x0 + 706),
+        ]
+        for h_txt, cx in cols:
+            screen.blit(small.render(h_txt, True, self.ACCENT), (cx, hdr.y + 4))
+
+        ry = y0 + 148
+        for idx, row in enumerate(candidates[:8]):
+            is_act = row.get("san") == active_san
+            rr = pygame.Rect(x0, ry, panel.width - 36, 30)
+            pygame.draw.rect(
+                screen,
+                self.SELECTED_BG if is_act else (self.SURFACE if idx % 2 == 0 else self.ROW_ALT),
+                rr,
+                border_radius=5,
+            )
+            if is_act:
+                pygame.draw.rect(screen, self.GREEN, rr, 1, border_radius=5)
+            t_num = int(row.get("tier", 3))
+            t_col = tier_meta[max(0, min(5, t_num - 1))][2]
+            vals = [
+                (str(row.get("san", "")), self.GREEN if idx == 0 else self.TEXT),
+                (f"T{t_num}", t_col),
+                (str(row.get("rule", ""))[:20], self.TEXT),
+                (f"{float(row.get('static_eval', 0)):+.0f}", self.TEXT),
+                (f"{float(row.get('center_bonus', 0)):+.0f}", self.ACCENT),
+                (f"-{float(row.get('threat', 0)):.0f}", (239, 68, 68) if float(row.get("threat", 0)) >= 100 else self.MUTED),
+                (f"{float(row.get('score', 0)):+.0f}", self.GREEN if idx == 0 else self.TEXT),
+                ("CÓ" if row.get("is_conflict") else "-", (249, 115, 22) if row.get("is_conflict") else self.MUTED),
+            ]
+            for (v_txt, v_col), (_, cx) in zip(vals, cols):
+                screen.blit(mono.render(v_txt, True, v_col), (cx, ry + 7))
+            ry += 33
+
+        # 3. Khung Xung đột luật đã phát hiện
+        conf_box = pygame.Rect(x0, y0 + 424, panel.width - 36, 154)
+        pygame.draw.rect(screen, self.CARD_DARK, conf_box, border_radius=8)
+        pygame.draw.rect(screen, (249, 115, 22) if conflicts else self.BORDER, conf_box, 1, border_radius=8)
+        screen.blit(
+            sec_font.render(f"PHÁT HIỆN XUNG ĐỘT LUẬT ({len(conflicts)} trường hợp)", True, (249, 115, 22) if conflicts else self.MUTED),
+            (conf_box.x + 12, conf_box.y + 8),
+        )
+        if not conflicts:
+            screen.blit(
+                small.render("Không có xung đột luật nào trong thế cờ này — các tín hiệu chiến thuật đều đồng thuận.", True, self.MUTED),
+                (conf_box.x + 12, conf_box.y + 42),
+            )
+        else:
+            cy = conf_box.y + 34
+            for c_item in conflicts[:4]:
+                line = f"• {c_item['san']} (Tier {c_item['tier']}): {c_item['detail']}"
+                screen.blit(mono.render(line[:86], True, self.TEXT), (conf_box.x + 12, cy))
+                cy += 26
+
+    def _draw_thinking_alphabeta(
+        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+    ) -> None:
+        x0, y0 = panel.x + 18, panel.y + 16
+        payload = step.payload
+        depth = int(payload.get("depth", 1))
+        nodes = int(payload.get("nodes", 0))
+        cutoffs = int(payload.get("cutoffs", 0))
+        tt_hits = int(payload.get("tt_hits", 0))
+        id_hist = payload.get("id_history", [])
+        tree_nodes = payload.get("tree_nodes", [])
+        pv_sans = payload.get("pv_sans", [])
+
+        screen.blit(font.render("LEVEL 3 · CÂY TÌM KIẾM ALPHA-BETA, CẮT TỈA BETA CUTOFF & ITERATIVE DEEPENING", True, self.ACCENT), (x0, y0))
+
+        # 1. Dải KPI tìm kiếm
+        kpis = [
+            ("Độ sâu hiện tại", f"Depth d = {depth}", self.ACCENT),
+            ("Nút đã duyệt", f"{nodes:,}", self.TEXT),
+            ("Nhánh cắt tỉa (Beta)", f"{cutoffs:,}", (239, 68, 68)),
+            ("Trúng bảng TT", f"{tt_hits:,}", (167, 139, 250)),
+        ]
+        kw = 184
+        for idx, (k_lbl, k_val, k_col) in enumerate(kpis):
+            kr = pygame.Rect(x0 + idx * (kw + 8), y0 + 28, kw, 48)
+            pygame.draw.rect(screen, self.CARD_DARK, kr, border_radius=7)
+            pygame.draw.rect(screen, self.BORDER, kr, 1, border_radius=7)
+            screen.blit(small.render(k_lbl, True, self.MUTED), (kr.x + 10, kr.y + 5))
+            screen.blit(font.render(k_val, True, k_col), (kr.x + 10, kr.y + 23))
+
+        # 2. Sơ đồ cây tìm kiếm Alpha-Beta trực quan (Root -> Depth 1 -> Depth 2)
+        tree_box = pygame.Rect(x0, y0 + 88, panel.width - 36, 360)
+        pygame.draw.rect(screen, self.CARD_DARK, tree_box, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, tree_box, 1, border_radius=9)
+
+        # Chú thích màu sắc của cây tìm kiếm
+        legend_items = [
+            ("Nhánh PV tối ưu", (74, 222, 128)),
+            ("Đã duyệt (Eval)", (86, 166, 255)),
+            ("Bị cắt tỉa (Beta Cutoff)", (239, 68, 68)),
+        ]
+        lx = tree_box.x + 14
+        for l_txt, l_col in legend_items:
+            pygame.draw.circle(screen, l_col, (lx + 5, tree_box.y + 15), 5)
+            screen.blit(small.render(l_txt, True, self.MUTED), (lx + 15, tree_box.y + 7))
+            lx += 168
+
+        # Vẽ nút gốc (ROOT)
+        root_rect = pygame.Rect(tree_box.centerx - 62, tree_box.y + 34, 124, 34)
+        pygame.draw.rect(screen, self.SELECTED_BG, root_rect, border_radius=8)
+        pygame.draw.rect(screen, self.ACCENT, root_rect, 2, border_radius=8)
+        r_lbl = mono.render("ROOT (MAX)", True, self.TEXT)
+        screen.blit(r_lbl, r_lbl.get_rect(center=root_rect.center))
+
+        if not tree_nodes:
+            h_s = small.render("Đang sắp xếp nước đi gốc (Move Ordering) trước khi mở rộng nhánh...", True, self.MUTED)
+            screen.blit(h_s, h_s.get_rect(center=(tree_box.centerx, tree_box.y + 200)))
+        else:
+            n_d1 = len(tree_nodes)
+            slot_w = (tree_box.width - 28) // max(1, n_d1)
+            for idx, node in enumerate(tree_nodes):
+                cx = tree_box.x + 14 + idx * slot_w + slot_w // 2
+                cy = tree_box.y + 132
+                st = node.get("status", "eval")
+                n_col = (74, 222, 128) if st == "pv" else ((239, 68, 68) if st == "pruned" else (86, 166, 255))
+                n_rect = pygame.Rect(cx - 52, cy, 104, 46)
+
+                # Đường nối từ Root -> Node tầng 1
+                pygame.draw.line(screen, n_col, root_rect.midbottom, n_rect.midtop, 3 if st == "pv" else 1)
+                pygame.draw.rect(screen, self.SELECTED_BG if st == "pv" else self.SURFACE, n_rect, border_radius=7)
+                pygame.draw.rect(screen, n_col, n_rect, 2 if st == "pv" else 1, border_radius=7)
+                screen.blit(mono.render(str(node.get("san", ""))[:8], True, n_col), (n_rect.x + 8, n_rect.y + 5))
+                screen.blit(small.render(str(node.get("score_str", "")), True, self.TEXT), (n_rect.x + 8, n_rect.y + 24))
+                if st == "pv":
+                    pv_t = pygame.font.SysFont("consolas", 10, bold=True).render("PV", True, (74, 222, 128))
+                    screen.blit(pv_t, (n_rect.right - 22, n_rect.y + 6))
+                elif st == "pruned":
+                    pr_t = pygame.font.SysFont("consolas", 9, bold=True).render("CUT", True, (239, 68, 68))
+                    screen.blit(pr_t, (n_rect.right - 24, n_rect.y + 6))
+
+                # Vẽ các nút phản đòn tầng 2 (MIN) bên dưới nhánh này
+                children = node.get("children", [])
+                if children:
+                    sub_y = cy + 68
+                    for c_i, ch in enumerate(children[:4]):
+                        c_st = ch.get("status", "eval")
+                        c_col = (239, 68, 68) if c_st == "pruned" else self.MUTED
+                        c_rect = pygame.Rect(cx - 50, sub_y + c_i * 32, 100, 26)
+                        if c_i == 0:
+                            pygame.draw.line(screen, c_col, n_rect.midbottom, c_rect.midtop, 1)
+                        pygame.draw.rect(screen, self.PANEL_2 if c_st != "pruned" else (55, 22, 28), c_rect, border_radius=5)
+                        pygame.draw.rect(screen, c_col, c_rect, 1, border_radius=5)
+                        c_txt = f"{ch.get('san', '')[:6]} {ch.get('score_str', '')}"
+                        screen.blit(pygame.font.SysFont("consolas", 10).render(c_txt, True, c_col if c_st == "pruned" else self.TEXT), (c_rect.x + 5, c_rect.y + 6))
+                        if c_st == "pruned":
+                            pygame.draw.line(screen, (239, 68, 68), (c_rect.x + 3, c_rect.centery), (c_rect.right - 3, c_rect.centery), 1)
+
+        # 3. Lịch sử Iterative Deepening (d = 1 -> 2 -> 3) và chuỗi PV hiện tại
+        id_box = pygame.Rect(x0, y0 + 458, panel.width - 36, 122)
+        pygame.draw.rect(screen, self.CARD_DARK, id_box, border_radius=8)
+        pygame.draw.rect(screen, self.BORDER, id_box, 1, border_radius=8)
+        pv_line_txt = " -> ".join(pv_sans) if pv_sans else "Đang tính..."
+        screen.blit(sec_font.render(f"ITERATIVE DEEPENING & CHUỖI PV HIỆN TẠI:  {pv_line_txt}", True, self.GREEN), (id_box.x + 12, id_box.y + 8))
+
+        iy = id_box.y + 34
+        for h_item in id_hist[-3:]:
+            h_str = (
+                f"Depth d={h_item['depth']}  |  Best: {h_item['best_san']:<6}  |  Eval: {h_item['score_str']:<6}  |  "
+                f"Nodes: {h_item['nodes']:<5}  |  Cutoffs: {h_item['cutoffs']:<4}  |  PV: {' '.join(h_item.get('pv_sans', []))}"
+            )
+            screen.blit(mono.render(h_str[:88], True, self.TEXT), (id_box.x + 12, iy))
+            iy += 26
+
+    def _draw_thinking_neural(
+        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+    ) -> None:
+        x0, y0 = panel.x + 18, panel.y + 16
+        payload = step.payload
+        stage = int(payload.get("stage", 3))
+        top_moves = payload.get("top_moves", [])
+        val_v = float(payload.get("value_v", 0.0))
+        win_p = float(payload.get("win_prob", 50.0))
+        entropy = float(payload.get("entropy", 0.0))
+        legal_cnt = int(payload.get("legal_count", 0))
+        ckpt_ok = bool(payload.get("checkpoint_loaded", False))
+
+        screen.blit(font.render("LEVEL 5 · DUAL-HEAD RESNET (SUY LUẬN TRỰC GIÁC 1 LƯỢT FORWARD)", True, self.ACCENT), (x0, y0))
+
+        # 1. Pipeline 3 bước của mạng nơ-ron
+        stages = [
+            (1, "1. Input Tensor", "18 × 8 × 8 planes"),
+            (2, "2. Policy Head", f"Masked Softmax ({legal_cnt} nước)"),
+            (3, "3. Value Head", f"V(s) = {val_v:+.2f} (Tanh)"),
+        ]
+        sw = 242
+        for idx, (s_num, s_title, s_sub) in enumerate(stages):
+            sr = pygame.Rect(x0 + idx * (sw + 18), y0 + 28, sw, 58)
+            done = stage >= s_num
+            is_cur = stage == s_num
+            pygame.draw.rect(screen, self.SELECTED_BG if is_cur else self.CARD_DARK, sr, border_radius=8)
+            pygame.draw.rect(screen, self.GREEN if is_cur else (self.ACCENT if done else self.BORDER), sr, 2 if is_cur else 1, border_radius=8)
+            screen.blit(sec_font.render(s_title, True, self.GREEN if is_cur else self.TEXT), (sr.x + 12, sr.y + 8))
+            screen.blit(small.render(s_sub, True, self.MUTED), (sr.x + 12, sr.y + 30))
+            if idx < 2:
+                ax = sr.right + 3
+                ay = sr.centery
+                pygame.draw.line(screen, self.ACCENT if stage > s_num else self.BORDER, (ax, ay), (ax + 12, ay), 2)
+
+        # 2. Trái dưới: Biểu đồ phân phối xác suất Policy Head (Top 8 nước đi)
+        pol_box = pygame.Rect(x0, y0 + 100, 476, 480)
+        pygame.draw.rect(screen, self.CARD_DARK, pol_box, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, pol_box, 1, border_radius=9)
+        screen.blit(sec_font.render("PHÂN PHỐI XÁC SUẤT POLICY HEAD P(s, a) — TOP 8", True, self.ACCENT), (pol_box.x + 14, pol_box.y + 12))
+
+        max_p = max((float(m.get("prob", 0.0)) for m in top_moves), default=1.0)
+        py = pol_box.y + 44
+        for idx, mv_item in enumerate(top_moves[:8]):
+            p_val = float(mv_item.get("prob", 0.0))
+            is_top = idx == 0
+            row_r = pygame.Rect(pol_box.x + 12, py, pol_box.width - 24, 46)
+            pygame.draw.rect(screen, self.SELECTED_BG if (is_top and stage >= 2) else self.SURFACE, row_r, border_radius=6)
+            pygame.draw.rect(screen, self.GREEN if (is_top and stage >= 2) else self.BORDER, row_r, 1, border_radius=6)
+            screen.blit(mono.render(f"#{idx + 1} {mv_item['san']:<7}", True, self.GREEN if is_top else self.TEXT), (row_r.x + 10, row_r.y + 6))
+            screen.blit(pygame.font.SysFont("consolas", 10).render(mv_item["uci"], True, self.MUTED), (row_r.x + 10, row_r.y + 25))
+
+            bar_x = row_r.x + 110
+            bar_w = 264
+            pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, row_r.y + 15, bar_w, 16), border_radius=5)
+            if stage >= 2:
+                fw = max(4, int(bar_w * (p_val / max(1e-6, max_p))))
+                pygame.draw.rect(screen, self.GREEN if is_top else self.ACCENT, pygame.Rect(bar_x, row_r.y + 15, fw, 16), border_radius=5)
+                pct_s = mono.render(f"{p_val * 100:5.1f}%", True, self.GREEN if is_top else self.TEXT)
+                screen.blit(pct_s, (row_r.right - pct_s.get_width() - 10, row_r.y + 15))
+            py += 52
+
+        # 3. Phải dưới: Value Head Gauge & Độ tự tin (Policy Entropy)
+        val_box = pygame.Rect(x0 + 490, y0 + 100, panel.width - 36 - 490, 480)
+        pygame.draw.rect(screen, self.CARD_DARK, val_box, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, val_box, 1, border_radius=9)
+        screen.blit(sec_font.render("VALUE HEAD & ĐỘ TỰ TIN", True, self.ACCENT), (val_box.x + 14, val_box.y + 12))
+
+        gauge_c = (val_box.centerx, val_box.y + 124)
+        pygame.draw.circle(screen, self.CLOCK_BG, gauge_c, 64)
+        pygame.draw.circle(screen, self.BORDER_STRONG, gauge_c, 64, 8)
+        if stage >= 3:
+            arc_deg = int(360 * max(0.0, min(1.0, win_p / 100.0)))
+            g_rect = pygame.Rect(gauge_c[0] - 58, gauge_c[1] - 58, 116, 116)
+            for ang in range(-90, -90 + arc_deg, 8):
+                pygame.draw.arc(screen, self.GREEN if val_v >= 0 else (248, 113, 113), g_rect, ang * 3.14159 / 180, (ang + 8) * 3.14159 / 180, 8)
+        big_f = pygame.font.SysFont("consolas", 22, bold=True)
+        v_s = big_f.render(f"{val_v:+.2f}" if stage >= 3 else "...", True, self.TEXT)
+        screen.blit(v_s, v_s.get_rect(center=(gauge_c[0], gauge_c[1] - 6)))
+        w_s = small.render(f"Win Trắng: {win_p:.1f}%", True, self.ACCENT)
+        screen.blit(w_s, w_s.get_rect(center=(gauge_c[0], gauge_c[1] + 20)))
+
+        # Các thẻ thông số mô hình ResNet
+        meta_rows = [
+            ("Trạng thái trọng số", "best_model.pt" if ckpt_ok else "Untrained Fallback"),
+            ("Policy Entropy", f"{entropy:.2f} bits (càng nhỏ càng tự tin)"),
+            ("Số bước nhìn xa", "0-ply (100% trực giác mạng)"),
+            ("Tổng hành động", f"{legal_cnt} hợp lệ / 4096 masked"),
+        ]
+        my = val_box.y + 218
+        for m_k, m_v in meta_rows:
+            mr = pygame.Rect(val_box.x + 14, my, val_box.width - 28, 54)
+            pygame.draw.rect(screen, self.SURFACE, mr, border_radius=7)
+            pygame.draw.rect(screen, self.BORDER, mr, 1, border_radius=7)
+            screen.blit(small.render(m_k, True, self.MUTED), (mr.x + 10, mr.y + 6))
+            screen.blit(mono.render(m_v[:28], True, self.TEXT), (mr.x + 10, mr.y + 26))
+            my += 62
+
+    def _draw_thinking_mcts(
+        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+    ) -> None:
+        x0, y0 = panel.x + 18, panel.y + 16
+        payload = step.payload
+        is_puct = bool(payload.get("is_puct", False))
+        sim_idx = int(payload.get("sim_idx", 0))
+        total_sims = int(payload.get("total_sims", 1))
+        active_path = payload.get("active_path", [])
+        leaf_val = float(payload.get("leaf_value", 0.0))
+        root_children = payload.get("root_children", [])
+        tree_snap = payload.get("tree_snapshot", [])
+
+        hdr_title = (
+            f"GUIDED MCTS PUCT + RESNET ({self.analysis_agent_id.upper()}) · SIM {sim_idx}/{total_sims}"
+            if is_puct
+            else f"VANILLA MCTS (PURE UCT + ROLLOUT) · SIM {sim_idx}/{total_sims}"
+        )
+        screen.blit(font.render(hdr_title, True, self.ACCENT), (x0, y0))
+
+        # 1. Thanh 4 pha chu trình MCTS
+        mcts_phases = [
+            ("SELECTION", "1. Selection", "PUCT" if is_puct else "UCB1"),
+            ("EXPANSION", "2. Expansion", "Mở rộng nút lá"),
+            ("NN_EVAL", "3. Evaluation", "ResNet V(s)" if is_puct else "Rollout SEE"),
+            ("BACKPROP", "4. Backprop", "Cập nhật N, Q"),
+        ]
+        pw = 184
+        for idx, (p_key, p_lbl, p_sub) in enumerate(mcts_phases):
+            pr = pygame.Rect(x0 + idx * (pw + 8), y0 + 26, pw, 44)
+            is_act = step.phase == p_key or (step.phase == "DECISION" and p_key == "BACKPROP")
+            pygame.draw.rect(screen, self.SELECTED_BG if is_act else self.CARD_DARK, pr, border_radius=7)
+            pygame.draw.rect(screen, self.ORANGE if is_act else self.BORDER, pr, 2 if is_act else 1, border_radius=7)
+            screen.blit(sec_font.render(p_lbl, True, self.ORANGE if is_act else self.TEXT), (pr.x + 10, pr.y + 4))
+            screen.blit(small.render(p_sub, True, self.MUTED), (pr.x + 10, pr.y + 22))
+
+        # 2. Cây tìm kiếm MCTS trực tiếp (Root -> Top 5 con -> Top 2 cháu)
+        tree_box = pygame.Rect(x0, y0 + 80, panel.width - 36, 250)
+        pygame.draw.rect(screen, self.CARD_DARK, tree_box, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, tree_box, 1, border_radius=9)
+
+        path_txt = " -> ".join(active_path) if active_path else "Khởi tạo gốc"
+        screen.blit(
+            small.render(f"Đường mô phỏng hiện tại:  Root -> {path_txt}   |   Leaf V = {leaf_val:+.2f}", True, self.ORANGE),
+            (tree_box.x + 12, tree_box.y + 7),
+        )
+
+        root_r = pygame.Rect(tree_box.centerx - 68, tree_box.y + 30, 136, 30)
+        pygame.draw.rect(screen, self.SELECTED_BG, root_r, border_radius=7)
+        pygame.draw.rect(screen, self.ACCENT, root_r, 2, border_radius=7)
+        rt = mono.render(f"ROOT (N={sim_idx})", True, self.TEXT)
+        screen.blit(rt, rt.get_rect(center=root_r.center))
+
+        if tree_snap:
+            n_c = len(tree_snap)
+            slot_w = (tree_box.width - 24) // max(1, n_c)
+            for idx, node in enumerate(tree_snap):
+                cx = tree_box.x + 12 + idx * slot_w + slot_w // 2
+                cy = tree_box.y + 92
+                is_lead = idx == 0 and node.get("visits", 0) > 0
+                is_act = bool(node.get("is_active", False))
+                n_col = self.ORANGE if is_act else (self.GREEN if is_lead else self.ACCENT)
+                nr = pygame.Rect(cx - 64, cy, 128, 58)
+                pygame.draw.line(screen, n_col, root_r.midbottom, nr.midtop, 3 if (is_act or is_lead) else 1)
+                pygame.draw.rect(screen, self.SELECTED_BG if (is_act or is_lead) else self.SURFACE, nr, border_radius=7)
+                pygame.draw.rect(screen, n_col, nr, 2 if (is_act or is_lead) else 1, border_radius=7)
+
+                screen.blit(mono.render(f"{node['san']:<6} N={node['visits']}", True, n_col), (nr.x + 8, nr.y + 6))
+                q_str = f"Q={node['q_value']:+.2f}"
+                p_str = f"P={node['prior'] * 100:.0f}%" if is_puct else f"U={min(9.9, node['u_score']):.2f}"
+                screen.blit(pygame.font.SysFont("consolas", 10).render(f"{q_str} · {p_str}", True, self.TEXT), (nr.x + 8, nr.y + 25))
+                # Thanh tỷ lệ lượt thăm nhỏ ngay trong thẻ nút
+                pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(nr.x + 8, nr.y + 44, 112, 6), border_radius=3)
+                vw = int(112 * min(1.0, float(node.get("visit_share", 0.0))))
+                if vw > 0:
+                    pygame.draw.rect(screen, n_col, pygame.Rect(nr.x + 8, nr.y + 44, vw, 6), border_radius=3)
+
+                # Các nhánh cháu (Tầng 2)
+                g_children = node.get("children", [])
+                for g_i, g_n in enumerate(g_children[:2]):
+                    gr = pygame.Rect(cx - 62, cy + 72 + g_i * 34, 124, 28)
+                    if g_i == 0:
+                        pygame.draw.line(screen, self.BORDER_STRONG, nr.midbottom, gr.midtop, 1)
+                    pygame.draw.rect(screen, self.PANEL_2, gr, border_radius=5)
+                    pygame.draw.rect(screen, self.BORDER, gr, 1, border_radius=5)
+                    gt = f"{g_n['san']:<5} N={g_n['visits']} Q={g_n['q_value']:+.2f}"
+                    screen.blit(pygame.font.SysFont("consolas", 10).render(gt[:19], True, self.MUTED), (gr.x + 6, gr.y + 7))
+
+        # 3. Biểu đồ đối chiếu Prior P(s,a) vs Visit Posterior N/ΣN (L7/L8) hoặc Visit Share & Q (L4)
+        cmp_box = pygame.Rect(x0, y0 + 340, panel.width - 36, 240)
+        pygame.draw.rect(screen, self.CARD_DARK, cmp_box, border_radius=9)
+        pygame.draw.rect(screen, self.BORDER, cmp_box, 1, border_radius=9)
+
+        cmp_title = (
+            "ĐỐI CHIẾU TRỰC GIÁC MẠNG (PRIOR P) vs TÌM KIẾM CÂY (VISIT SHARE N/ΣN)"
+            if is_puct
+            else "PHÂN BỔ LƯỢT THĂM (VISIT SHARE N/ΣN) & GIÁ TRỊ TRUNG BÌNH Q(s,a)"
+        )
+        screen.blit(sec_font.render(cmp_title, True, self.ACCENT), (cmp_box.x + 14, cmp_box.y + 10))
+
+        # Chú thích màu 2 thanh
+        if is_puct:
+            pygame.draw.rect(screen, self.ACCENT, pygame.Rect(cmp_box.right - 250, cmp_box.y + 12, 12, 10), border_radius=2)
+            screen.blit(small.render("Prior P(s,a)", True, self.MUTED), (cmp_box.right - 232, cmp_box.y + 9))
+            pygame.draw.rect(screen, self.GREEN, pygame.Rect(cmp_box.right - 135, cmp_box.y + 12, 12, 10), border_radius=2)
+            screen.blit(small.render("Visit N/ΣN", True, self.MUTED), (cmp_box.right - 117, cmp_box.y + 9))
+
+        cy = cmp_box.y + 38
+        for idx, row in enumerate(root_children[:6]):
+            is_top = idx == 0 and row.get("visits", 0) > 0
+            screen.blit(
+                mono.render(f"{idx + 1}. {row['san']:<7}", True, self.GREEN if is_top else self.TEXT),
+                (cmp_box.x + 14, cy + 5),
+            )
+            bar_x = cmp_box.x + 115
+            bar_w = 430
+            if is_puct:
+                # Thanh trên: Prior P(s, a) màu xanh dương
+                pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 2, bar_w, 10), border_radius=4)
+                pw_bar = max(2, int(bar_w * min(1.0, float(row.get("prior", 0.0)))))
+                pygame.draw.rect(screen, self.ACCENT, pygame.Rect(bar_x, cy + 2, pw_bar, 10), border_radius=4)
+                # Thanh dưới: Visit Share N/ΣN màu xanh lá
+                pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 15, bar_w, 10), border_radius=4)
+                vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
+                if vw_bar > 0:
+                    pygame.draw.rect(screen, self.GREEN, pygame.Rect(bar_x, cy + 15, vw_bar, 10), border_radius=4)
+                stat_txt = f"P:{row['prior'] * 100:4.0f}% | N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f}"
+            else:
+                pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 6, bar_w, 14), border_radius=5)
+                vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
+                if vw_bar > 0:
+                    pygame.draw.rect(screen, self.GREEN if is_top else self.ACCENT, pygame.Rect(bar_x, cy + 6, vw_bar, 14), border_radius=5)
+                stat_txt = f"N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f} | U:{min(9.9, row['u_score']):.2f}"
+            screen.blit(pygame.font.SysFont("consolas", 11).render(stat_txt, True, self.TEXT), (bar_x + bar_w + 12, cy + 6))
+            cy += 32
 
 
 def launch_desktop_app() -> None:

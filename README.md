@@ -47,6 +47,7 @@ Dự án hiện thực hóa một hệ thống Game AI Cờ vua chuẩn FIDE $8 
   - [`docs/DATASET_SPEC.md`](docs/DATASET_SPEC.md): Quy trình ETL dữ liệu Lichess Elite Database, bộ lọc 5 tiêu chí, khử trùng Zobrist 64-bit, lưu trữ `np.memmap` và schema checkpoint.
   - [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md): Giao thức giải đấu Round-Robin 200 ván/cặp trên 50 khai cuộc, kiểm định Wilson/Bootstrap 95% và thiết kế 2 bài Ablation Studies.
   - [`docs/UI_SPEC.md`](docs/UI_SPEC.md): Đặc tả giao diện Desktop Pygame (bố cục 3 cột, đồng hồ 2 đầu bàn cờ, Modal thiết lập ván đấu mới, Tab Nghiên cứu Thực nghiệm & bộ quân cờ `assets/`).
+  - [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md): Tài liệu tổng hợp toàn bộ nâng cấp **Version 2** (Tab `Analysis` phân tích ván đấu đa Agent, chế độ `Mô phỏng tư duy AI` theo kiến trúc Single Source of Truth, lịch sử nước đi có thanh cuộn, xuất file tùy chọn vị trí lưu & các bản sửa lỗi đa luồng/chấm điểm).
   - [`docs/GITFLOW.md`](docs/GITFLOW.md): Quy trình chia nhánh, chuẩn Conventional Commits, quy định Pull Request và quản lý dữ liệu lớn.
   - [`docs/HANDOFF_AND_QA.md`](docs/HANDOFF_AND_QA.md): Quy ước bàn giao giữa các thành viên và danh mục kịch bản kiểm thử tự động (hiện thực hóa thành 47 hàm `pytest` trên 11 tệp).
   - [`docs/SPRINT_PLAN_15DAYS.md`](docs/SPRINT_PLAN_15DAYS.md): Ma trận trách nhiệm RACI và lộ trình triển khai chi tiết 15 ngày theo 5 pha.
@@ -134,9 +135,10 @@ ChessPygameApp
   └─ MoveRecord: action + snapshot clone + SAN + thời gian
 ```
 
-Click một quân rồi click ô đích để đi. Panel hỗ trợ ván mới, đảo bàn, undo và replay.
+Click một quân rồi click ô đích để đi. Panel hỗ trợ ván mới, đảo bàn, undo, lịch sử nước đi có thanh cuộn và replay.
+Ngoài Tab `Play` và `Experiment`, phiên bản 2 bổ sung **Tab `Analysis`** (phân tích ván đấu từ Tab Play hoặc tệp `PGN`/`FEN`/`EPD`/`JSONL`, so sánh Hội đồng AI, nhánh thử `What-If`) và chế độ **Mô phỏng tư duy AI (`[T]`)** — chi tiết xem tại [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md).
 Phím tắt: `N` (ván mới), `F` (đảo bàn), `U` (undo), `Home/Left/Right/End` (replay),
-`P` (đổi phe), `A` (đổi cấp AI), `B` (đổi time limit/số mô phỏng).
+`P` (đổi phe), `A` (đổi cấp AI), `B` (đổi time limit/số mô phỏng), `T` (mô phỏng tư duy AI trong Tab Analysis).
 
 ---
 

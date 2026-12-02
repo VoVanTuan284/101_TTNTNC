@@ -47,9 +47,8 @@ Thumbs.db
 .idea/
 
 
-# Report, Docs & Pattern Report (không commit / push lên Git)
+# Report & Pattern Report (không commit / push lên Git)
 report/
-docs/
 scripts/build_report.py
 scripts/report_gen/
 *.docx
@@ -58,3 +57,4 @@ scripts/report_gen/
 ~$*.doc
 *.pdf
 *[Pp]attern*[Rr]eport*
+!docs/**
