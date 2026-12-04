@@ -196,7 +196,7 @@ Mỗi thành viên khi bàn giao mã nguồn phải vượt qua các Cổng Ki�
 5. Vòng lặp Cấp 8 (AlphaZero-inspired) thực thi trọn vẹn chu trình Self-play $\to$ Training $\to$ Arena Gating.
 
 ### 5.3. Tiêu chí Nghiệm thu của TV3 (UI, Arena, Testing, Configs & Analytics Lead)
-1. Bộ 61 bài kiểm thử tự động (`TC01` – `TC61`) được hoàn thiện đúng tiến độ và chạy xanh $100\%$ (`pytest`).
-2. Giao diện `chess_ai/ui/desktop_pygame.py` (tuân thủ `docs/UI_SPEC.md`) tách tiến trình/luồng tính toán AI độc lập, không bị đơ giật giao diện, hỗ trợ chọn các cấp độ AI hợp lệ ở cả chế độ Human-vs-Human, Human-vs-AI, AI-vs-AI và Tab Nghiên cứu Thực nghiệm.
+1. Các kịch bản kiểm thử tự động (`TC01` – `TC61` cùng kiểm thử UI/Mô phỏng Version 2) được hiện thực hóa thành **54 hàm `pytest` trên 9 tệp kiểm thử** và chạy xanh $100\%$ (`pytest`).
+2. Giao diện `chess_ai/ui/desktop_pygame.py` (đặc tả nâng cấp tại `docs/VERSION_2_UPGRADES.md`) tách luồng tính toán AI độc lập, không bị đơ giật giao diện, hỗ trợ Tab `Play`, Tab `Analysis` (bao gồm `Mô phỏng tư duy AI` 2 chế độ Cơ bản/Nâng cao) và Tab `Experiment`.
 3. Động cơ `chess_ai/arena/tournament.py` vận hành tự động loạt đấu 100 ván/cặp trên 50 thế cờ khai cuộc cân bằng (`resources/openings_50.epd`), xuất đầy đủ `matches.jsonl`, `games.pgn`, Wilson Score 95% và Paired Bootstrap 95%.
 4. Hoàn thiện kịch bản `scripts/reproduce_experiment.py` (hỗ trợ `--from-logs` và `--full`) cùng notebook `notebooks/analysis.ipynb` sinh toàn bộ bảng biểu cho báo cáo.

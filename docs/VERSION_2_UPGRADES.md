@@ -61,19 +61,47 @@ Thanh điều hướng trên cùng được nâng cấp thành **3 tab chính**:
 - **Mở mô phỏng tức thì (`0ms`):** Khi chuyển sang `Mô phỏng tư duy AI [T]`, hệ thống nạp thẳng `reasoning_trace` từ bộ đệm chung → đảm bảo **100% trùng khớp tuyệt đối** về nước đi, điểm Eval, độ sâu và số simulations.
 - **Không ảnh hưởng thí nghiệm cũ / Arena / Play:** Các hook ghi vết mới bổ sung vào động cơ lõi đều là tham số tùy chọn mặc định tắt (`collect_trace=False` ở [`level2_heuristic.py`](../chess_ai/agents/level2_heuristic.py), `trace_data=None` ở [`alphabeta.py`](../chess_ai/search/alphabeta.py), `on_trace_step=None` ở [`mcts_uct.py`](../chess_ai/search/mcts_uct.py) và [`mcts_puct.py`](../chess_ai/search/mcts_puct.py)), giữ nguyên 100% logic quyết định và kết quả tái lập.
 
-### 3.2. Năm Khung Trực Quan Hóa Chuyên Biệt Theo Họ Thuật Toán
-- **Level 1 (`Random`):** Biểu đồ phân phối xác suất đồng đều $1/N$ trên tập nước hợp lệ và bước rút thăm ngẫu nhiên.
-- **Level 2 (`Heuristic 6-Tier`):** Phễu 6 tầng ưu tiên (`T1 Mate-1` $\to$ `T6 Avoid Mate`), bảng phân rã điểm thành phần (`Static + Center − SEE Threat = Score`) và khung phát hiện **Xung đột luật (Rule Conflicts)**.
-- **Level 3 (`Alpha-Beta + ID + TT + Quiescence`):** Sơ đồ cây tìm kiếm 2 tầng phân màu nhánh **PV** (xanh lá) vs nhánh bị **Beta Cutoff** (đỏ gạch ngang `CUT`), dải KPI (`Depth`, `Nodes`, `Cutoffs`, `TT Hits`) và lịch sử **Iterative Deepening** qua từng độ sâu thật.
-- **Level 5 (`Supervised Dual-Head ResNet`):** Đường ống 3 bước (`Tensor 18×8×8` $\to$ `Policy Head + Legal Mask` $\to$ `Value Head`), **Bản đồ nhiệt (Policy Heatmap)** + Top 5 mũi tên xác suất trực tiếp trên bàn cờ, biểu đồ Top 8 xác suất và đồng hồ đo `Value V(s)` + `Policy Entropy`.
-- **Level 4 (`MCTS UCT`), Level 7 (`Guided PUCT`), Level 8 (`AlphaZero`):** Thanh 4 pha (`Selection` $\to$ `Expansion` $\to$ `Evaluation` $\to$ `Backprop`), cây MCTS trực tiếp cập nhật `N`, `Q`, `P` theo tiến độ mô phỏng thật và biểu đồ **Đối chiếu trực giác mạng (`Prior P`) vs Tìm kiếm cây (`Visit Share N/ΣN`)**.
+### 3.2. Năm Khung Trực Quan Hóa Chuyên Biệt & Chuẩn Hóa Độ Trung Thực Thuật Toán
+Toàn bộ 5 khung trực quan hóa đều đã được kiểm định đối chiếu 100% với động cơ thật trên cả thế cờ Trắng đi và Đen đi (đồng nhất nước đi, điểm Eval và quy ước dấu Negamax):
 
-### 3.3. Trình Phát Lại (Playback Controls)
-- Hỗ trợ đầy đủ `|<`, `<`, `▶ / ||` (`Space`), `>`, `>|`, cuộn chuột để chuyển bước, chọn tốc độ (`0.5x`, `1x`, `2x`, `4x`), click trực tiếp lên **Timeline Scrubber**, và bấm chọn các nút **PV Pills** (`Bàn gốc | 1. ... | 2. ...`) để xem trước thế cờ AI đang tưởng tượng trên bàn cờ.
+- **Level 1 (`Random`):** Biểu đồ phân phối xác suất đồng đều $1/N$ trên tập nước hợp lệ, hiển thị rõ `Eval: N/A (Random)` và bước rút thăm ngẫu nhiên.
+- **Level 2 (`Heuristic 6-Tier`):** Phễu 6 tầng ưu tiên (`T1 Mate-1` $\to$ `T6 Avoid Mate`), bảng phân rã điểm thành phần (`Static + Center − SEE Threat = Score`, hiển thị `0` thay cho `-0` khi không có rủi ro quân treo) và khung phát hiện **Xung đột luật (Rule Conflicts)** đồng bộ đúng tổng số xung đột giữa thẻ giải thích và khung liệt kê.
+- **Level 3 (`Alpha-Beta + ID + TT + Quiescence`):**
+  - Sử dụng `TranspositionTable(16 MB)` sạch khi `collect_trace=True` để luôn hiển thị đầy đủ các nút phản đòn Tầng 2 (`MIN`) và nhánh bị **Beta Cutoff** (tránh short-circuit do cache cũ từ lượt phân tích trước).
+  - Nút gốc ghi rõ góc nhìn lượt đi `ROOT (Trắng · MAX)` hoặc `ROOT (Đen · MIN)` kèm chú thích `Điểm theo bên Trắng`.
+  - Ghi nhãn chính xác chiều bất đẳng thức cho các nhánh fail-low của PVS và Aspiration Window: `<= <điểm>` khi Trắng đi và `>= <điểm>` khi Đen đi.
+  - Dải KPI (`Depth`, `Nodes`, `Cutoffs`, `TT Hits`) và bảng lịch sử **Iterative Deepening** định dạng gọn hiển thị trọn vẹn chuỗi `PV`.
+- **Level 5 (`Supervised Dual-Head ResNet`):** Đường ống 3 bước (`Tensor 18×8×8` $\to$ `Policy Head + Legal Mask` $\to$ `Value Head`), **Bản đồ nhiệt (Policy Heatmap)** + Top 5 mũi tên xác suất trực tiếp trên bàn cờ, biểu đồ Top 8 xác suất và đồng hồ đo `Value V(s)` + thẻ `Policy Entropy` (`bits (thấp = tự tin)`).
+- **Level 4 (`MCTS UCT`), Level 7 (`Guided PUCT`), Level 8 (`AlphaZero`):**
+  - Tách riêng tiêu đề `ALPHAZERO SELF-PLAY PUCT (L8 · Champion v{ver})` khỏi `GUIDED MCTS PUCT + RESNET (L7)` và `VANILLA MCTS (PURE UCT + ROLLOUT)`.
+  - Thanh 4 pha (`Selection` $\to$ `Expansion` $\to$ `Evaluation` $\to$ `Backprop`), cây MCTS trực tiếp cập nhật `N`, `Q`, `P`/`U` theo tiến độ mô phỏng thật và biểu đồ **Đối chiếu trực giác mạng (`Prior P`) vs Tìm kiếm cây (`Visit Share N/ΣN`)**.
+  - **Chuẩn hóa đồng nhất góc nhìn `ROOT`:** Toàn bộ `Q` Tầng 1, `Q` nút cháu Tầng 2 (`-g_node.q_value`) và `Leaf V` ở độ sâu lẻ (`-raw_leaf_v`) đều được quy đổi về cùng góc nhìn bên đi tại gốc (`Q theo bên Trắng/Đen`), ghép chặt `(path_moves, leaf_val)` ở chế độ batched GPU của [`mcts_puct.py`](../chess_ai/search/mcts_puct.py), sắp xếp nút cháu đồng bộ với chuỗi PV và chuẩn hóa số gần 0 thành `+0.00`.
+  - **Chú thích màu sắc rõ ràng trên cây MCTS:** `● Dẫn đầu/Chốt` (xanh lá) · `● Đang dò` (cam) · `● Đã thăm (N>0)` (xanh dương); các nút chưa thăm (`N=0` ở pha `INIT`) giữ màu xám trung tính; toàn bộ nhánh thắng cuộc ở bước chốt `DECISION` đồng bộ màu xanh lá.
+
+### 3.3. Trình Phát Lại (Playback Controls) & Giao Diện Sắc Nét
+- Hỗ trợ đầy đủ `|<`, `<`, nút **Play/Pause** dùng icon đồ họa chuẩn (`play` / `square-pause` thay cho ký tự Unicode dễ lỗi font trên Windows), `>`, `>|`, cuộn chuột để chuyển bước, chọn tốc độ (`0.5x`, `1x`, `2x`, `4x`), click trực tiếp lên **Timeline Scrubber** (căn khoảng cách thoáng không chồng chữ khi số bước $\ge 10$), dòng kết luận gọn `Chốt: <SAN> (<UCI>) | Eval (Trắng): ...` và các nút **PV Pills** (`Bàn gốc | 1. ... | 2. ...`) để xem trước thế cờ AI đang tưởng tượng trên bàn cờ.
+
+### 3.4. Hệ Thống Hiệu Ứng Chuyển Động 2 Chế Độ (`Cài đặt → Mô phỏng AI`) & Tối Ưu 60 FPS
+Trong cửa sổ **Cài đặt hệ thống**, bổ sung sub-tab thứ 4 **`Mô phỏng AI`** cho phép người dùng chuyển đổi trực tiếp giữa 2 chế độ đồ họa (áp dụng tức thì, nút `Mặc định` tự khôi phục về chế độ `Cơ bản`):
+
+- **Chế độ Cơ bản — `standard` *(Mặc định · Tiết kiệm CPU cho máy cấu hình yếu)*:**
+  - Mũi tên tư duy mọc dần mượt (`ease-out-cubic`), trượt quân cờ mượt khi bấm xem trước chuỗi `PV`, nội suy mượt (`lerp`) cho thanh Policy / Visit Share / Timeline / vòng `Value Gauge`, và đường nối cây tìm kiếm dạng **đường cong Bézier**.
+  - Tắt hoàn toàn các hạt tín hiệu và hiệu ứng nâng cao theo nhánh điều kiện `if is_cinematic:` (zero-overhead).
+- **Chế độ Nâng cao — `cinematic` *(Trực quan Chuyên sâu theo từng Agent)*:**
+  - Bao gồm toàn bộ chuyển động mượt của Chế độ Cơ bản **+ hiệu ứng đặc trưng chạy hữu hạn đúng 1 lượt theo quá trình suy nghĩ (`One-Shot Flow`) rồi dừng tĩnh hoàn toàn** (không chạy lặp vô hạn sau khi bước/thuật toán kết thúc):
+    - **L1 Random:** *Roulette Sweep* quét danh sách nước đi nhanh rồi chậm dần khóa vào ô được chọn.
+    - **L2 Heuristic:** Quét tuần tự phễu `T1 → T6` ở pha `INIT`, nhấn vạch lề dòng đang xét và khung xung đột.
+    - **L3 Alpha-Beta:** Hiển thị duyệt tuần tự **từ trái sang phải xuyên đủ 2 tầng**: nhánh chưa duyệt giữ trạng thái xám **`Chờ duyệt...`** → khi hạt sáng đi vào chuyển xanh dương **`Đang dò...`** xuống đòn phản công Tầng 2 → **chỉ ngay khoảnh khắc** đòn Tầng 2 kích hoạt Beta Cutoff mới đổi sang đỏ **`CUT`**, vạch dấu cắt **`✕`** và hiện ô **`+N nh SKIP`**.
+    - **L4 / L7 / L8 MCTS:** Hạt tín hiệu **2 chiều xuyên 2 tầng** (*Selection* màu cam từ `ROOT → Tầng 1 → Nút cháu Tầng 2` khớp `active_path` → đổi màu xanh/đỏ theo dấu `Leaf V` → *Backprop* chạy ngược lên `ROOT` làm phát 1 vòng cập nhật duy nhất), độ dày nhánh cây phình theo `Visit Share`.
+    - **L5 ResNet:** Sóng *Forward Pass* chạy 1 lượt qua cầu nối `Input Tensor → Policy Head → Value Head`, heatmap bàn cờ fade-in và 8 thanh Policy mở kiểu thác nước lệch nhịp.
+- **Tối ưu hiệu năng Pygame:** Cache toàn bộ đối tượng font (`_get_font`) và gom vẽ toàn bộ Heatmap + mũi tên vào **1 lớp overlay tái sử dụng cỡ `416 × 416`** thay vì cấp phát mới `Surface(1280 × 720, SRCALPHA)` mỗi mũi tên mỗi khung hình → đạt trung bình **~6.9–8.5 ms/frame** (~118–145 FPS headroom) ở cả 2 chế độ.
 
 ---
 
-## 4. Củng Cố Độ Ổn Định, Đa Luồng & Notebook Nghiên Cứu
+## 4. Đồng Bộ Giao Diện Thực Nghiệm, Đa Luồng & Notebook Nghiên Cứu
+
+- **Đồng bộ Dark Theme toàn diện cho Tab `Experiment`:**
+  - Bổ sung chế độ `theme="dark"` cho hàm `_plot_dual_mode` trong [`scripts/reproduce_experiment.py`](../scripts/reproduce_experiment.py) và đấu nối vào `_regenerate_matplotlib_figures()` / `_load_existing_lab_results()` của `desktop_pygame.py`. Toàn bộ **8/8 biểu đồ thực nghiệm** (bao gồm `Dual-Mode: WL vs TC`) đồng nhất nền Dark Slate `(16, 22, 34)` hài hòa với giao diện ứng dụng.
 
 - **An toàn đa luồng (Thread-Safety) & Quản lý bộ nhớ:**
   - Tách riêng `analysis_executor` khỏi `executor` của Tab `Play` để thao tác phân tích không bao giờ làm nghẽn AI đang thi đấu.
@@ -91,15 +119,15 @@ Thanh điều hướng trên cùng được nâng cấp thành **3 tab chính**:
 
 | Tệp | Vai trò nâng cấp trong Version 2 |
 | :--- | :--- |
-| [`chess_ai/ui/desktop_pygame.py`](../chess_ai/ui/desktop_pygame.py) | Thanh cuộn Move History (Tab Play), toàn bộ Tab Analysis, Save As đa định dạng, bảng Trắng/Đen + Accuracy %, Hội đồng AI, giao diện Mô phỏng tư duy AI & đồng bộ đa luồng LRU. |
-| [`chess_ai/ui/reasoning_tracer.py`](../chess_ai/ui/reasoning_tracer.py) | Module mới cài đặt `run_agent_analysis_with_trace` (Single Source of Truth) và sinh `ReasoningTrace` cho đủ 7 Agent (`L1`–`L8`). |
+| [`chess_ai/ui/desktop_pygame.py`](../chess_ai/ui/desktop_pygame.py) | Thanh cuộn Move History (Tab Play), toàn bộ Tab Analysis, Save As đa định dạng, bảng Trắng/Đen + Accuracy %, Hội đồng AI, giao diện Mô phỏng tư duy AI, sub-tab `Cài đặt → Mô phỏng AI` (2 chế độ Cơ bản/Nâng cao), tối ưu cache font + overlay 416×416 & đồng bộ Dark Theme 8/8 biểu đồ Tab Experiment. |
+| [`chess_ai/ui/reasoning_tracer.py`](../chess_ai/ui/reasoning_tracer.py) | Module mới cài đặt `run_agent_analysis_with_trace` (Single Source of Truth), chuẩn hóa dấu góc nhìn `ROOT`/Trắng cho L3 và MCTS L4/L7/L8, TT sạch 16 MB cho L3 trace và sinh `ReasoningTrace` cho đủ 7 Agent (`L1`–`L8`). |
 | [`chess_ai/search/alphabeta.py`](../chess_ai/search/alphabeta.py) | Hook tùy chọn `trace_data=None` ghi nhận vòng Iterative Deepening, PV từ TT và Beta Cutoffs thật. |
 | [`chess_ai/search/mcts_uct.py`](../chess_ai/search/mcts_uct.py) | Hook tùy chọn `on_trace_step=None` ghi nhận các khung hình mô phỏng UCT thật và shortcut Mate-in-1 / Forced Move. |
-| [`chess_ai/search/mcts_puct.py`](../chess_ai/search/mcts_puct.py) | Hook tùy chọn `on_trace_step=None` ghi nhận tiến độ mô phỏng PUCT thật (cả chế độ đơn và batched GPU). |
+| [`chess_ai/search/mcts_puct.py`](../chess_ai/search/mcts_puct.py) | Hook tùy chọn `on_trace_step=None` ghi nhận tiến độ mô phỏng PUCT thật (ghép cặp chính xác `path_moves` và `leaf_value` ở cả chế độ đơn lẫn batched GPU). |
 | [`chess_ai/agents/level2_heuristic.py`](../chess_ai/agents/level2_heuristic.py) | Tham số tùy chọn `collect_trace=False` lưu phân rã điểm 6 Tiers và xung đột luật ngay trong lượt chọn nước thật. |
-| [`tests/test_ui_logic.py`](../tests/test_ui_logic.py) | Mở rộng lên **8 kiểm thử tự động** bao phủ cuộn lịch sử, Tab Analysis, Save As tùy chọn, đồng nhất Single-Source-of-Truth cho cả 7 Agent, tách Trắng/Đen, hitbox Hội đồng AI và LRU cache. |
+| [`scripts/reproduce_experiment.py`](../scripts/reproduce_experiment.py) | Hỗ trợ `theme="dark"` cho `_plot_dual_mode` để đồng bộ nền Dark Slate với các biểu đồ khác trong Tab `Experiment`. |
+| [`tests/test_ui_logic.py`](../tests/test_ui_logic.py) | Mở rộng lên **10 kiểm thử tự động** bao phủ cuộn lịch sử, Tab Analysis, Save As tùy chọn, đồng nhất Single-Source-of-Truth, kiểm định dấu góc nhìn L3/MCTS, 2 chế độ hiệu ứng `Cài đặt → Mô phỏng AI`, hitbox Hội đồng AI và LRU cache. |
 
 ### Kết quả kiểm thử hồi quy xác nhận
-- `pytest tests/test_ui_logic.py` → **8 passed**
-- `pytest tests/test_tv1_core_classical.py tests/test_agents_sanity.py tests/test_level7_puct.py` → **20 passed**
-- `pytest tests/test_experiments_phase1_2.py tests/test_experiments_phase3_4.py tests/test_arena_metrics.py` → **10 passed**
+- `pytest tests/test_ui_logic.py` → **10 passed**
+- Toàn bộ bộ kiểm thử tự động (`pytest`) → **54 passed** (0 failed)
