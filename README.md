@@ -51,6 +51,7 @@ Dự án hiện thực hóa một hệ thống Game AI Cờ vua chuẩn FIDE $8 
   - [`docs/HANDOFF_AND_QA.md`](docs/HANDOFF_AND_QA.md): Quy ước bàn giao giữa các thành viên và danh mục kịch bản kiểm thử tự động (hiện thực hóa thành 54 hàm `pytest` trên 9 tệp kiểm thử đang hoạt động).
   - [`docs/SPRINT_PLAN_15DAYS.md`](docs/SPRINT_PLAN_15DAYS.md): Ma trận trách nhiệm RACI và lộ trình triển khai chi tiết 15 ngày theo 5 pha.
   - [`docs/REPORT_OUTLINE.md`](docs/REPORT_OUTLINE.md): 4 câu hỏi nghiên cứu (`RQ1`–`RQ4`) và dàn ý chi tiết Báo cáo khoa học 5 chương chuẩn IEEE.
+  - [`docs/101_TTNTNC_Architecture_Guide.pdf`](docs/101_TTNTNC_Architecture_Guide.pdf): Tài liệu PDF kỹ thuật 8 trang trình bày trọn vẹn thiết kế dự án `101_TTNTNC` (Clean Architecture, 8 cấp độ tác tử `L1`–`L8`, ETL Lichess Elite, Desktop UI V2.0 & Kết quả thực nghiệm `RQ1`–`RQ4`), kèm sơ đồ kiến trúc vector SVG phong cách cheat-sheet (tái tạo bằng [`scripts/build_architecture_pdf.py`](scripts/build_architecture_pdf.py)).
   - [`docs/NOTEBOOKS_GUIDE.md`](docs/NOTEBOOKS_GUIDE.md): Hướng dẫn cấu trúc, đầu vào/đầu ra và quy ước sử dụng bộ 6 notebook chuyên đề trong `notebooks/`.
 
 ---
