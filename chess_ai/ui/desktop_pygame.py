@@ -6260,8 +6260,8 @@ class ChessPygameApp:
         if 96 <= y <= 126 and 14 <= x <= 1266 and self.thinking_trace is not None and self.thinking_trace.steps:
             total = len(self.thinking_trace.steps)
             if total > 1:
-                ratio = max(0.0, min(1.0, (x - 320) / float(max(1, 1250 - 320))))
-                if x >= 310:
+                ratio = max(0.0, min(1.0, (x - 344) / 904.0))
+                if x >= 336:
                     self.thinking_playing = False
                     self.thinking_step_idx = round(ratio * (total - 1))
                     self.thinking_pv_preview_plies = 0
@@ -6495,8 +6495,7 @@ class ChessPygameApp:
         screen.blit(small.render("▲" if self.thinking_dropdown_open else "▼", True, self.ACCENT), (578, 60))
 
         # Cụm nút phát lại (Playback): |< | < | Play/Pause | > | >|
-        play_lbl = "||" if self.thinking_playing else "▶"
-        for idx, lbl in enumerate(("|<", "<", play_lbl, ">", ">|")):
+        for idx, lbl in enumerate(("|<", "<", "", ">", ">|")):
             pb = pygame.Rect(608 + idx * 44, 52, 40, 32)
             is_play = idx == 2
             pygame.draw.rect(
@@ -6512,8 +6511,21 @@ class ChessPygameApp:
                 2 if (is_play and self.thinking_playing) else 1,
                 border_radius=6,
             )
-            t_s = mono.render(lbl, True, self.GREEN if (is_play and self.thinking_playing) else self.TEXT)
-            screen.blit(t_s, t_s.get_rect(center=pb.center))
+            if is_play:
+                ic_col = self.GREEN if self.thinking_playing else self.TEXT
+                ic_name = "square-pause" if self.thinking_playing else "play"
+                ic_surf = self._get_icon(pygame, ic_name, 15, ic_col)
+                if ic_surf is not None:
+                    screen.blit(ic_surf, ic_surf.get_rect(center=pb.center))
+                elif self.thinking_playing:
+                    pygame.draw.rect(screen, ic_col, pygame.Rect(pb.centerx - 5, pb.centery - 6, 3, 12), border_radius=1)
+                    pygame.draw.rect(screen, ic_col, pygame.Rect(pb.centerx + 2, pb.centery - 6, 3, 12), border_radius=1)
+                else:
+                    pts = [(pb.centerx - 4, pb.centery - 6), (pb.centerx - 4, pb.centery + 6), (pb.centerx + 6, pb.centery)]
+                    pygame.draw.polygon(screen, ic_col, pts)
+            else:
+                t_s = mono.render(lbl, True, self.TEXT)
+                screen.blit(t_s, t_s.get_rect(center=pb.center))
 
         # Tốc độ phát: 0.5x | 1x | 2x | 4x
         for idx, spd in enumerate((0.5, 1.0, 2.0, 4.0)):
@@ -6588,11 +6600,11 @@ class ChessPygameApp:
             screen.blit(b_t, b_t.get_rect(center=badge_r.center))
 
             step_cnt = mono.render(f"Bước {self.thinking_step_idx + 1}/{total_steps}", True, self.TEXT)
-            screen.blit(step_cnt, (150, 104))
-            screen.blit(small.render("Click thanh để tua:", True, self.MUTED), (218, 103))
+            screen.blit(step_cnt, (148, 104))
+            screen.blit(small.render("Click thanh để tua:", True, self.MUTED), (236, 103))
 
             # Thanh trượt tiến trình các bước tư duy
-            track_x, track_w, track_y = 326, 922, 111
+            track_x, track_w, track_y = 344, 904, 111
             pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(track_x, track_y - 3, track_w, 6), border_radius=3)
             ratio = self.thinking_step_idx / float(max(1, total_steps - 1))
             fill_w = int(track_w * ratio)
@@ -6653,9 +6665,13 @@ class ChessPygameApp:
                 screen.blit(small.render(ln, True, self.TEXT), (34, ey))
                 ey += 19
 
-            # Dòng kết luận Best Move + Eval
-            foot_str = f"Kết luận {trace.agent_name}:  {trace.best_move_san} ({trace.best_move_uci})   |   Eval: {trace.eval_display}"
-            screen.blit(mono.render(foot_str[:54], True, self.GREEN), (34, 682))
+            # Dòng kết luận Best Move + Eval (gọn gàng, không bao giờ bị cắt xén)
+            foot_font = pygame.font.SysFont("consolas", 11, bold=True)
+            if trace.family == "random":
+                foot_str = f"Chốt: {trace.best_move_san} ({trace.best_move_uci})  |  Eval: {trace.eval_display}"
+            else:
+                foot_str = f"Chốt: {trace.best_move_san} ({trace.best_move_uci})  |  Eval (Trắng): {trace.eval_display}"
+            screen.blit(foot_font.render(foot_str[:62], True, self.GREEN), (34, 682))
 
             # Thanh chọn xem trước thế cờ tưởng tượng theo PV (nếu có PV)
             if pv_sans:
@@ -6827,13 +6843,15 @@ class ChessPygameApp:
                 pygame.draw.rect(screen, self.GREEN, rr, 1, border_radius=5)
             t_num = int(row.get("tier", 3))
             t_col = tier_meta[max(0, min(5, t_num - 1))][2]
+            threat_val = float(row.get("threat", 0))
+            threat_txt = f"-{threat_val:.0f}" if threat_val >= 0.5 else "0"
             vals = [
                 (str(row.get("san", "")), self.GREEN if idx == 0 else self.TEXT),
                 (f"T{t_num}", t_col),
                 (str(row.get("rule", ""))[:20], self.TEXT),
                 (f"{float(row.get('static_eval', 0)):+.0f}", self.TEXT),
                 (f"{float(row.get('center_bonus', 0)):+.0f}", self.ACCENT),
-                (f"-{float(row.get('threat', 0)):.0f}", (239, 68, 68) if float(row.get("threat", 0)) >= 100 else self.MUTED),
+                (threat_txt, (239, 68, 68) if threat_val >= 100 else self.MUTED),
                 (f"{float(row.get('score', 0)):+.0f}", self.GREEN if idx == 0 else self.TEXT),
                 ("CÓ" if row.get("is_conflict") else "-", (249, 115, 22) if row.get("is_conflict") else self.MUTED),
             ]
@@ -6933,7 +6951,9 @@ class ChessPygameApp:
                 pygame.draw.rect(screen, self.SELECTED_BG if st == "pv" else self.SURFACE, n_rect, border_radius=7)
                 pygame.draw.rect(screen, n_col, n_rect, 2 if st == "pv" else 1, border_radius=7)
                 screen.blit(mono.render(str(node.get("san", ""))[:8], True, n_col), (n_rect.x + 8, n_rect.y + 5))
-                screen.blit(small.render(str(node.get("score_str", "")), True, self.TEXT), (n_rect.x + 8, n_rect.y + 24))
+                sc_str = str(node.get("score_str", ""))
+                sc_col = self.MUTED if sc_str.startswith("<=") else self.TEXT
+                screen.blit(pygame.font.SysFont("consolas", 11).render(sc_str[:12], True, sc_col), (n_rect.x + 8, n_rect.y + 25))
                 if st == "pv":
                     pv_t = pygame.font.SysFont("consolas", 10, bold=True).render("PV", True, (74, 222, 128))
                     screen.blit(pv_t, (n_rect.right - 22, n_rect.y + 6))
@@ -6954,9 +6974,8 @@ class ChessPygameApp:
                         pygame.draw.rect(screen, self.PANEL_2 if c_st != "pruned" else (55, 22, 28), c_rect, border_radius=5)
                         pygame.draw.rect(screen, c_col, c_rect, 1, border_radius=5)
                         c_txt = f"{ch.get('san', '')[:6]} {ch.get('score_str', '')}"
-                        screen.blit(pygame.font.SysFont("consolas", 10).render(c_txt, True, c_col if c_st == "pruned" else self.TEXT), (c_rect.x + 5, c_rect.y + 6))
-                        if c_st == "pruned":
-                            pygame.draw.line(screen, (239, 68, 68), (c_rect.x + 3, c_rect.centery), (c_rect.right - 3, c_rect.centery), 1)
+                        c_txt_col = (252, 165, 165) if c_st == "pruned" else self.TEXT
+                        screen.blit(pygame.font.SysFont("consolas", 10).render(c_txt, True, c_txt_col), (c_rect.x + 5, c_rect.y + 6))
 
         # 3. Lịch sử Iterative Deepening (d = 1 -> 2 -> 3) và chuỗi PV hiện tại
         id_box = pygame.Rect(x0, y0 + 458, panel.width - 36, 122)
@@ -6965,13 +6984,14 @@ class ChessPygameApp:
         pv_line_txt = " -> ".join(pv_sans) if pv_sans else "Đang tính..."
         screen.blit(sec_font.render(f"ITERATIVE DEEPENING & CHUỖI PV HIỆN TẠI:  {pv_line_txt}", True, self.GREEN), (id_box.x + 12, id_box.y + 8))
 
+        id_mono = pygame.font.SysFont("consolas", 11)
         iy = id_box.y + 34
         for h_item in id_hist[-3:]:
             h_str = (
-                f"Depth d={h_item['depth']}  |  Best: {h_item['best_san']:<6}  |  Eval: {h_item['score_str']:<6}  |  "
-                f"Nodes: {h_item['nodes']:<5}  |  Cutoffs: {h_item['cutoffs']:<4}  |  PV: {' '.join(h_item.get('pv_sans', []))}"
+                f"d={h_item['depth']} | Best: {h_item['best_san']:<5} | Eval: {h_item['score_str']:<6} | "
+                f"N={h_item['nodes']:<5} | Cut={h_item['cutoffs']:<4} | PV: {' '.join(h_item.get('pv_sans', []))}"
             )
-            screen.blit(mono.render(h_str[:88], True, self.TEXT), (id_box.x + 12, iy))
+            screen.blit(id_mono.render(h_str[:112], True, self.TEXT), (id_box.x + 12, iy))
             iy += 26
 
     def _draw_thinking_neural(
@@ -7059,17 +7079,18 @@ class ChessPygameApp:
         # Các thẻ thông số mô hình ResNet
         meta_rows = [
             ("Trạng thái trọng số", "best_model.pt" if ckpt_ok else "Untrained Fallback"),
-            ("Policy Entropy", f"{entropy:.2f} bits (càng nhỏ càng tự tin)"),
+            ("Policy Entropy", f"{entropy:.2f} bits (thấp = tự tin)"),
             ("Số bước nhìn xa", "0-ply (100% trực giác mạng)"),
             ("Tổng hành động", f"{legal_cnt} hợp lệ / 4096 masked"),
         ]
+        meta_mono = pygame.font.SysFont("consolas", 11, bold=True)
         my = val_box.y + 218
         for m_k, m_v in meta_rows:
             mr = pygame.Rect(val_box.x + 14, my, val_box.width - 28, 54)
             pygame.draw.rect(screen, self.SURFACE, mr, border_radius=7)
             pygame.draw.rect(screen, self.BORDER, mr, 1, border_radius=7)
             screen.blit(small.render(m_k, True, self.MUTED), (mr.x + 10, mr.y + 6))
-            screen.blit(mono.render(m_v[:28], True, self.TEXT), (mr.x + 10, mr.y + 26))
+            screen.blit(meta_mono.render(m_v[:34], True, self.TEXT), (mr.x + 10, mr.y + 28))
             my += 62
 
     def _draw_thinking_mcts(
@@ -7085,11 +7106,16 @@ class ChessPygameApp:
         root_children = payload.get("root_children", [])
         tree_snap = payload.get("tree_snapshot", [])
 
-        hdr_title = (
-            f"GUIDED MCTS PUCT + RESNET ({self.analysis_agent_id.upper()}) · SIM {sim_idx}/{total_sims}"
-            if is_puct
-            else f"VANILLA MCTS (PURE UCT + ROLLOUT) · SIM {sim_idx}/{total_sims}"
-        )
+        side_label = str(payload.get("side_label", "bên đi"))
+        champ_ver = payload.get("champion_version")
+        if is_puct:
+            if self.analysis_agent_id == "level8":
+                ver_tag = f" · Champion v{champ_ver}" if champ_ver is not None else ""
+                hdr_title = f"ALPHAZERO SELF-PLAY PUCT (L8{ver_tag}) · SIM {sim_idx}/{total_sims}"
+            else:
+                hdr_title = f"GUIDED MCTS PUCT + RESNET (L7) · SIM {sim_idx}/{total_sims}"
+        else:
+            hdr_title = f"VANILLA MCTS (PURE UCT + ROLLOUT) · SIM {sim_idx}/{total_sims}"
         screen.blit(font.render(hdr_title, True, self.ACCENT), (x0, y0))
 
         # 1. Thanh 4 pha chu trình MCTS
@@ -7115,7 +7141,11 @@ class ChessPygameApp:
 
         path_txt = " -> ".join(active_path) if active_path else "Khởi tạo gốc"
         screen.blit(
-            small.render(f"Đường mô phỏng hiện tại:  Root -> {path_txt}   |   Leaf V = {leaf_val:+.2f}", True, self.ORANGE),
+            small.render(
+                f"Đường mô phỏng: Root -> {path_txt}  |  Leaf V = {leaf_val:+.2f}  |  Q theo bên {side_label}",
+                True,
+                self.ORANGE,
+            ),
             (tree_box.x + 12, tree_box.y + 7),
         )
 
@@ -7187,7 +7217,7 @@ class ChessPygameApp:
                 (cmp_box.x + 14, cy + 5),
             )
             bar_x = cmp_box.x + 115
-            bar_w = 430
+            bar_w = 395
             if is_puct:
                 # Thanh trên: Prior P(s, a) màu xanh dương
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 2, bar_w, 10), border_radius=4)
@@ -7198,13 +7228,13 @@ class ChessPygameApp:
                 vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
                 if vw_bar > 0:
                     pygame.draw.rect(screen, self.GREEN, pygame.Rect(bar_x, cy + 15, vw_bar, 10), border_radius=4)
-                stat_txt = f"P:{row['prior'] * 100:4.0f}% | N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f}"
+                stat_txt = f"P:{row['prior'] * 100:2.0f}% | N={row['visits']:<3} ({row['visit_share'] * 100:.0f}%) | Q:{row['q_value']:+.2f}"
             else:
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 6, bar_w, 14), border_radius=5)
                 vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
                 if vw_bar > 0:
                     pygame.draw.rect(screen, self.GREEN if is_top else self.ACCENT, pygame.Rect(bar_x, cy + 6, vw_bar, 14), border_radius=5)
-                stat_txt = f"N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f} | U:{min(9.9, row['u_score']):.2f}"
+                stat_txt = f"N={row['visits']:<3} ({row['visit_share'] * 100:.0f}%) | Q:{row['q_value']:+.2f} | U:{min(9.9, row['u_score']):.2f}"
             screen.blit(pygame.font.SysFont("consolas", 11).render(stat_txt, True, self.TEXT), (bar_x + bar_w + 12, cy + 6))
             cy += 32
 
