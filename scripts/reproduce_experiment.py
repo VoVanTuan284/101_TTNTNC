@@ -371,6 +371,85 @@ def _plot_round_robin_7x7(data: Dict[str, Any], out_dir: Path) -> None:
     plt.close(fig)
 
 
+def _plot_dual_mode(data: Dict[str, Any], out_dir: Path, theme: str = "dark") -> None:
+    """Vẽ biểu đồ Dual-Mode (Workload vs Time-Control 200 ván/cặp) đồng bộ giao diện Dark/Light."""
+    matchups = data.get("matchups", [])
+    if not matchups:
+        return
+    fg = _fg(theme)
+    grid_c = "#CBD5E1" if theme == "light" else "#334155"
+
+    labels: List[str] = []
+    scores: List[float] = []
+    err_low: List[float] = []
+    err_high: List[float] = []
+    bar_colors: List[str] = []
+    means: List[float] = []
+    p95s: List[float] = []
+
+    for m in matchups:
+        a_short = str(m.get("agent_a", "")).split("_")[0].replace("Level", "L")
+        b_short = str(m.get("agent_b", "")).split("_")[0].replace("Level", "L")
+        mode = str(m.get("mode", "Workload"))
+        labels.append(f"{a_short} vs {b_short}\n({mode})")
+        sc = float(m.get("score_pct", 0.0))
+        ci = m.get("wilson_ci_95", [sc, sc])
+        scores.append(sc)
+        err_low.append(max(0.0, sc - float(ci[0])))
+        err_high.append(max(0.0, float(ci[1]) - sc))
+        bar_colors.append("#3B82F6" if mode == "Workload" else "#F59E0B")
+        means.append(float(m.get("a_mean_latency_ms", 0.0)))
+        p95s.append(float(m.get("a_p95_latency_ms", 0.0)))
+
+    x = np.arange(len(labels))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.8), dpi=130)
+    _apply_style(fig, [ax1, ax2], theme=theme)
+
+    bars1 = ax1.bar(
+        x,
+        scores,
+        color=bar_colors,
+        width=0.55,
+        alpha=0.92,
+        yerr=[err_low, err_high],
+        capsize=4,
+        error_kw={"ecolor": "#CBD5E1" if theme == "dark" else "#1E293B", "elinewidth": 1.3},
+    )
+    ax1.axhline(50.0, color="#EF4444", linestyle="--", linewidth=1.3, label="Mốc cân bằng (50%)")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels, fontsize=8.5)
+    ax1.set_ylim(0, 112)
+    ax1.set_ylabel("Tỷ lệ điểm của tác tử A (%) — 200 ván/cặp", fontweight="bold")
+    ax1.set_title("Kết quả Đối kháng 200 ván/cặp (Xanh: Workload | Cam: Time-Control 0.15s)", fontweight="bold", fontsize=10.5)
+    ax1.grid(axis="y", linestyle="--", color=grid_c, alpha=0.6)
+    ax1.legend(**_legend_kw(theme), loc="lower right", fontsize=8.5)
+    for b, sc, eh in zip(bars1, scores, err_high):
+        ax1.text(
+            b.get_x() + b.get_width() / 2,
+            sc + eh + 1.8,
+            f"{sc:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+            color=fg,
+        )
+
+    w = 0.36
+    ax2.bar(x - w / 2, means, width=w, color="#3B82F6", alpha=0.92, label="Độ trễ Trung bình (Mean ms)")
+    ax2.bar(x + w / 2, p95s, width=w, color="#EF4444", alpha=0.9, label="Độ trễ Phân vị P95 (ms)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels, fontsize=8.5)
+    ax2.set_ylabel("Độ trễ suy nghĩ của tác tử A (ms / nước)", fontweight="bold")
+    ax2.set_title("So sánh Độ trễ Mean vs P95 qua 2 Chế độ Ngân sách", fontweight="bold", fontsize=10.5)
+    ax2.grid(axis="y", linestyle="--", color=grid_c, alpha=0.6)
+    ax2.legend(**_legend_kw(theme), loc="upper right", fontsize=8.5)
+
+    fig.tight_layout()
+    fig.savefig(out_dir / "fig_dual_mode_200games.png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+
+
 def generate_figures_from_logs(output_dir: str = "results/figures/", theme: str = "light") -> List[str]:
     """Đọc các tệp JSON kết quả đã lưu để tái tạo biểu đồ trong results/figures/."""
     out_path = Path(output_dir)
@@ -414,6 +493,12 @@ def generate_figures_from_logs(output_dir: str = "results/figures/", theme: str 
         rr7_data = json.loads(rr7_path.read_text(encoding="utf-8"))
         _plot_round_robin_7x7(rr7_data, out_path)
         generated.append("fig_round_robin_7x7_200.png")
+
+    dm_path = Path("results/dual_mode_200/dual_mode_200_summary.json")
+    if dm_path.exists() and not (out_path / "fig_dual_mode_200games.png").exists():
+        dm_data = json.loads(dm_path.read_text(encoding="utf-8"))
+        _plot_dual_mode(dm_data, out_path, theme=theme)
+        generated.append("fig_dual_mode_200games.png")
 
     arena_path = Path("results/tournament_summary.json")
     if arena_path.exists():
