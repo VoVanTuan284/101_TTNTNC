@@ -53,7 +53,10 @@ def _fmt_pawns(cp: float, turn_is_white: bool) -> str:
     w_cp = cp if turn_is_white else -cp
     if abs(w_cp) >= MATE_VALUE - 1000.0:
         return "+M" if w_cp > 0 else "-M"
-    return f"{w_cp / 100.0:+.2f}"
+    w_p = w_cp / 100.0
+    if abs(w_p) < 0.005:
+        w_p = 0.0
+    return f"{w_p:+.2f}"
 
 
 def _make_arrow(
@@ -394,9 +397,13 @@ def _build_alphabeta_tree_nodes(
                     {"san": f"+{rem} nhánh", "score_str": "SKIP", "status": "pruned"}
                 )
         is_pv = mv == best_mv
-        is_fail_low = (not is_pv) and (not r.get("is_new_best", False))
+        is_fail_low = (not is_pv) and (any_rep_pruned or not r.get("is_new_best", False))
         raw_sc_str = _fmt_pawns(float(r["score"]), turn_is_white)
-        sc_disp = f"<= {raw_sc_str}" if is_fail_low else raw_sc_str
+        # Quy đổi dấu bất đẳng thức fail-low theo góc nhìn bên Trắng:
+        # - Trắng đi (MAX): score_W <= alpha_W -> "<="
+        # - Đen đi (MIN trong hệ quy chiếu Trắng): score_B <= alpha_B <=> score_W >= alpha_W -> ">="
+        bound_op = "<=" if turn_is_white else ">="
+        sc_disp = f"{bound_op} {raw_sc_str}" if is_fail_low else raw_sc_str
         status = "pv" if is_pv else ("pruned" if any_rep_pruned else "eval")
         tree_nodes.append(
             {
@@ -508,6 +515,7 @@ def _run_level3_unified(
                 arrows=_pv_to_arrows(pv_moves),
                 payload={
                     "depth": d,
+                    "turn_is_white": turn_is_white,
                     "id_history": list(id_history),
                     "tree_nodes": tree_nodes,
                     "pv_sans": pv_sans,
@@ -540,6 +548,7 @@ def _run_level3_unified(
                     ],
                     payload={
                         "depth": int(last_iter["depth"]),
+                        "turn_is_white": turn_is_white,
                         "id_history": list(id_history),
                         "tree_nodes": final_tree_nodes,
                         "pv_sans": _moves_to_sans(board, final_pv_moves),
@@ -566,6 +575,7 @@ def _run_level3_unified(
             arrows=_pv_to_arrows(final_pv_moves),
             payload={
                 "depth": completed_d,
+                "turn_is_white": turn_is_white,
                 "id_history": list(id_history),
                 "tree_nodes": final_tree_nodes,
                 "pv_sans": final_pv_sans,
@@ -775,15 +785,17 @@ def _snapshot_mcts_children(
                 b2.push(mv)
             g_items = sorted(
                 ch.children.items(),
-                key=lambda kv: (kv[1].visit_count, kv[1].prior),
+                key=lambda kv: (kv[1].visit_count, kv[1].q_value, kv[1].prior),
                 reverse=True,
             )[:2]
             for g_mv, g_node in g_items:
+                # Quy đổi Q nút cháu (lưu theo góc nhìn đối thủ ở tầng 1) về cùng góc nhìn bên đi ở ROOT!
+                g_q_root = -float(g_node.q_value) if g_node.visit_count > 0 else 0.0
                 grand_rows.append(
                     {
                         "san": b2.san(g_mv) if g_mv in b2.legal_moves else g_mv.uci(),
                         "visits": g_node.visit_count,
-                        "q_value": g_node.q_value,
+                        "q_value": g_q_root,
                         "prior": g_node.prior,
                     }
                 )
@@ -860,6 +872,13 @@ def _run_mcts_unified(
             if root_node.children
             else active_mv
         )
+        raw_leaf_v = float(ev.get("leaf_value", 0.0))
+        # Với sự kiện "step", leaf_value từ động cơ là theo lượt bên tại nút lá (độ sâu len(path_moves)).
+        # Đảo dấu ở độ sâu lẻ để mọi Leaf V và Q trên cây đều đồng nhất theo góc nhìn bên đi tại ROOT!
+        if ev["event"] == "step" and (len(path_moves) % 2 == 1):
+            leaf_v_root = -raw_leaf_v
+        else:
+            leaf_v_root = raw_leaf_v
         raw_events.append(
             {
                 "event": ev["event"],
@@ -870,7 +889,7 @@ def _run_mcts_unified(
                 "path_moves": list(path_moves[:3]),
                 "path_sans": path_sans,
                 "completed_sims": int(ev.get("completed_sims", 0)),
-                "leaf_value": float(ev.get("leaf_value", 0.0)),
+                "leaf_value": leaf_v_root,
                 "rows": rows,
                 "tree_snap": tree_snap,
                 "pv_sans": pv_sans,
@@ -914,6 +933,8 @@ def _run_mcts_unified(
     best_san = board.san(best_move)
     best_q = float(stats.get("eval", 0.0))
     q_white = best_q if turn_is_white else -best_q
+    if abs(q_white) < 0.005:
+        q_white = 0.0
     actual_total_sims = max(1, int(stats.get("simulations", 0)))
     side_label = "Trắng" if turn_is_white else "Đen"
     champ_meta = getattr(agent, "checkpoint_meta", {}) or {}
