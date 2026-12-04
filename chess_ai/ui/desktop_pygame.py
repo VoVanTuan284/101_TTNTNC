@@ -3077,7 +3077,11 @@ class ChessPygameApp:
                 _plot_ablation1,
                 _plot_ablation2,
                 _plot_arena_matchup,
+                _plot_dual_mode,
                 _plot_rl_krk,
+                _plot_round_robin_7x7,
+                _plot_selfplay_gating,
+                _plot_sl_training,
             )
 
             out_dir = self.lab_figures_dir
@@ -3090,6 +3094,16 @@ class ChessPygameApp:
                 _plot_rl_krk(self.lab_results["rl_krk"], out_dir, theme="dark")
             if "arena" in self.lab_results:
                 _plot_arena_matchup(self.lab_results["arena"], out_dir)
+                if "leaderboard" in self.lab_results["arena"] and not (out_dir / "fig_round_robin_7x7_200.png").exists():
+                    _plot_round_robin_7x7(self.lab_results["arena"], out_dir)
+            if "dual_mode" in self.lab_results:
+                _plot_dual_mode(self.lab_results["dual_mode"], out_dir, theme="dark")
+            sl_p = Path("results/training/sl_training_metrics.json")
+            if sl_p.exists() and not (out_dir / "fig_level5_training_curves.png").exists():
+                _plot_sl_training(json.loads(sl_p.read_text(encoding="utf-8")), out_dir)
+            sp_p = Path("results/training/selfplay_metrics.json")
+            if sp_p.exists() and not (out_dir / "fig_level8_selfplay_gating.png").exists():
+                _plot_selfplay_gating(json.loads(sp_p.read_text(encoding="utf-8")), out_dir)
             self.lab_figure_cache.clear()
         except Exception as exc:
             self._append_lab_log(f"Không thể vẽ Matplotlib: {exc}")
@@ -3130,6 +3144,7 @@ class ChessPygameApp:
             "ablation1": Path("results/ablation1/ablation1_results.json"),
             "ablation2": Path("results/ablation2/ablation2_results.json"),
             "rl_krk": Path("results/training/krk_learning_curve.json"),
+            "dual_mode": Path("results/dual_mode_200/dual_mode_200_summary.json"),
         }
         loaded = []
         for key, file_path in mapping.items():
