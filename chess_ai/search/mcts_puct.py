@@ -551,7 +551,8 @@ def run_puct_search(
             pending_boards: List[chess.Board] = []
             pending_moves: List[List[chess.Move]] = []
             pending_keys: List[int] = []
-            immediate_updates: List[Tuple[MCTSNode, float]] = []
+            pending_paths: List[List[chess.Move]] = []
+            immediate_updates: List[Tuple[MCTSNode, float, List[chess.Move]]] = []
             last_batch_path: List[chess.Move] = []
             last_batch_val: float = float(root_value)
 
@@ -560,12 +561,12 @@ def run_puct_search(
                 work_board = board.copy(stack=False)
                 depth = 0
                 path_counts = {}
-                cur_path: Optional[List[chess.Move]] = [] if on_trace_step is not None else None
+                cur_path: List[chess.Move] = []
 
                 while node.is_expanded():
                     node_fpu = root_fpu if node is root else float(fpu_reduction)
                     move, child = _select_puct_child(node, c_puct, fpu_reduction=node_fpu)
-                    if cur_path is not None:
+                    if on_trace_step is not None:
                         cur_path.append(move)
                     work_board.push(move)
                     depth += 1
@@ -573,9 +574,6 @@ def run_puct_search(
                         child.zobrist_key = compute_zobrist_hash(work_board)
                     path_counts[child.zobrist_key] = path_counts.get(child.zobrist_key, 0) + 1
                     node = child
-
-                if cur_path is not None:
-                    last_batch_path = cur_path
 
                 if depth > max_tree_depth:
                     max_tree_depth = depth
@@ -585,17 +583,17 @@ def run_puct_search(
                 total_rep = history_counts.get(z_key, 0) + path_counts.get(z_key, 0)
 
                 if total_rep >= 3 or (depth >= 2 and total_rep >= 2):
-                    immediate_updates.append((node, 0.0))
+                    immediate_updates.append((node, 0.0, cur_path))
                     continue
 
                 term_val = _is_fast_terminal(work_board)
                 if term_val is not None:
-                    immediate_updates.append((node, term_val))
+                    immediate_updates.append((node, term_val, cur_path))
                     continue
 
                 node_moves = list(work_board.legal_moves)
                 if not node_moves:
-                    immediate_updates.append((node, 0.0))
+                    immediate_updates.append((node, 0.0, cur_path))
                     continue
 
                 cached = _cache_get(eval_cache, z_key)
@@ -604,19 +602,21 @@ def run_puct_search(
                     priors, leaf_val = cached
                     if not node.is_expanded():
                         node.expand(node_moves, priors=priors)
-                    immediate_updates.append((node, leaf_val))
+                    immediate_updates.append((node, leaf_val, cur_path))
                     continue
 
                 pending_nodes.append(node)
                 pending_boards.append(work_board)
                 pending_moves.append(node_moves)
                 pending_keys.append(z_key)
+                pending_paths.append(cur_path)
 
             # Hoàn tác virtual loss & lan truyền ngược cho các lá terminal/cache
-            for node, val in immediate_updates:
+            for node, val, p_moves in immediate_updates:
                 _revert_virtual_loss(node)
                 _backpropagate(node, val)
                 last_batch_val = float(val)
+                last_batch_path = p_moves
                 completed_sims += 1
 
             # Forward 1 lượt duy nhất cho toàn bộ batch lá mới
@@ -628,8 +628,8 @@ def run_puct_search(
                     device=device,
                     uniform_prior=uniform_prior,
                 )
-                for node, moves, z_key, (priors, leaf_val) in zip(
-                    pending_nodes, pending_moves, pending_keys, batch_outs
+                for node, moves, z_key, p_moves, (priors, leaf_val) in zip(
+                    pending_nodes, pending_moves, pending_keys, pending_paths, batch_outs
                 ):
                     _cache_put(eval_cache, z_key, priors, leaf_val, max_cache_size)
                     if not node.is_expanded():
@@ -637,6 +637,7 @@ def run_puct_search(
                     _revert_virtual_loss(node)
                     _backpropagate(node, leaf_val)
                     last_batch_val = float(leaf_val)
+                    last_batch_path = p_moves
                     completed_sims += 1
 
             if on_trace_step is not None and completed_sims >= next_trace_sim:

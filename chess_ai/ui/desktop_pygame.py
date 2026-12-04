@@ -272,6 +272,9 @@ class ChessPygameApp:
         self._mini_piece_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._mini_board_cache: dict[tuple[Any, ...], Any] = {}
         self._icon_cache: dict[tuple[str, int, tuple[int, int, int]], Any] = {}
+        self._font_cache: dict[tuple[str, int, bool], Any] = {}
+        self._thinking_board_overlay: Optional[Any] = None
+        self.thinking_anim_mode = "standard"  # "standard" (Cơ bản, mặc định) | "cinematic" (Nâng cao)
         self.ui_theme = "dark"
         self.accent_theme = "blue"
         self.board_theme = "classic_green"
@@ -1814,11 +1817,11 @@ class ChessPygameApp:
         if w - 46 <= lx <= w - 14 and 14 <= ly <= 46:
             self.settings_open = False
             return
-        # Sub-tabs trong Settings (Giao diện | Bàn cờ & Quân | Âm thanh)
+        # Sub-tabs trong Settings (Giao diện | Bàn cờ | Âm thanh | Mô phỏng AI)
         if 56 <= ly <= 90:
-            for idx, tab_key in enumerate(("appearance", "board", "audio")):
-                tx = 24 + idx * 214
-                if tx <= lx <= tx + 204:
+            for idx, tab_key in enumerate(("appearance", "board", "audio", "simulation")):
+                tx = 24 + idx * 160
+                if tx <= lx <= tx + 152:
                     self.settings_tab = tab_key
                     return
 
@@ -1932,10 +1935,21 @@ class ChessPygameApp:
                     self._set_background_music(music_files[item_idx])
                 return
 
+        elif self.settings_tab == "simulation":
+            # Hai thẻ chọn chế độ mô phỏng tư duy AI: Cơ bản (standard) | Nâng cao (cinematic)
+            if 24 <= lx <= 656:
+                if 132 <= ly <= 280:
+                    self.thinking_anim_mode = "standard"
+                    return
+                if 294 <= ly <= 442:
+                    self.thinking_anim_mode = "cinematic"
+                    return
+
         # Nút Mặc định & Xong
         if 524 <= ly <= 560:
             if 24 <= lx <= 164:
                 self.accent_theme = "blue"
+                self.thinking_anim_mode = "standard"
                 self._apply_theme("dark")
                 self._apply_board_theme("classic_green")
                 self._set_background_image(self._default_background_path(), pygame_mod)
@@ -1977,14 +1991,15 @@ class ChessPygameApp:
         x_lbl = sec_font.render("X", True, self.MUTED)
         screen.blit(x_lbl, x_lbl.get_rect(center=close_btn.center))
 
-        # Thanh sub-tabs trong Settings
+        # Thanh sub-tabs trong Settings (4 tab gọn gàng)
         s_tabs = [
-            ("appearance", "palette", "Giao diện & Nền"),
-            ("board", "trophy", "Bàn cờ & Quân cờ"),
-            ("audio", "sixteenth-notes", "Âm thanh & Nhạc"),
+            ("appearance", "palette", "Giao diện"),
+            ("board", "trophy", "Bàn cờ"),
+            ("audio", "sixteenth-notes", "Âm thanh"),
+            ("simulation", "eclipse", "Mô phỏng AI"),
         ]
         for idx, (t_key, t_icon, t_label) in enumerate(s_tabs):
-            t_rect = pygame.Rect(mx + 24 + idx * 214, my + 56, 204, 34)
+            t_rect = pygame.Rect(mx + 24 + idx * 160, my + 56, 152, 34)
             sel = self.settings_tab == t_key
             pygame.draw.rect(screen, self.SELECTED_BG if sel else self.PANEL_2, t_rect, border_radius=7)
             pygame.draw.rect(screen, self.ACCENT if sel else self.BORDER, t_rect, 2 if sel else 1, border_radius=7)
@@ -1992,7 +2007,7 @@ class ChessPygameApp:
             self._blit_icon_text(
                 screen, pygame, t_icon, 14, self.ACCENT if sel else self.MUTED,
                 sec_font.render(t_label, True, t_color),
-                center_rect=t_rect, gap=7,
+                center_rect=t_rect, gap=6,
             )
 
         if self.settings_tab == "appearance":
@@ -2149,6 +2164,72 @@ class ChessPygameApp:
                         small.render(p.name, True, self.TEXT if sel else self.MUTED),
                         pos=(item_rect.x + 12, item_rect.y + 8), gap=8,
                     )
+
+        elif self.settings_tab == "simulation":
+            screen.blit(
+                sec_font.render("1. Chế độ hiệu ứng đồ họa cho Mô phỏng tư duy AI:", True, self.MUTED),
+                (mx + 24, my + 104),
+            )
+            sim_cards = [
+                (
+                    "standard",
+                    "Cơ bản · Nhẹ & Mượt (Mặc định)",
+                    "TIẾT KIỆM CPU · 60 FPS",
+                    self.GREEN,
+                    [
+                        "• Mũi tên tư duy mọc dần mượt, trượt quân cờ PV và đường cong Bézier cho cây tìm kiếm.",
+                        "• Thanh xác suất Policy, Visit Share, Timeline và vòng Value Gauge co giãn mượt (lerp).",
+                        "• Bỏ qua hoàn toàn hạt tín hiệu & hiệu ứng nặng — tối ưu tuyệt đối cho máy cấu hình yếu.",
+                    ],
+                ),
+                (
+                    "cinematic",
+                    "Nâng cao · Trực quan Chuyên sâu",
+                    "HIỆU ỨNG RIÊNG TỪNG AGENT",
+                    self.ACCENT,
+                    [
+                        "• Bao gồm toàn bộ chuyển động mượt của Chế độ Cơ bản + hiệu ứng đặc trưng theo thuật toán:",
+                        "• L1 Roulette quét chọn · L2 Quét phễu T1-T6 & cảnh báo xung đột · L3 Hạt duyệt & tia cắt Beta.",
+                        "• L4/L7/L8 MCTS Hạt tín hiệu 2 chiều Selection <-> Backprop · L5 Sóng Forward & Heatmap fade.",
+                    ],
+                ),
+            ]
+            tiny_f = self._get_font(pygame, "segoeui", 12)
+            badge_f = self._get_font(pygame, "consolas", 10, bold=True)
+            for idx, (m_key, m_title, m_badge, m_col, m_lines) in enumerate(sim_cards):
+                cy = my + 132 + idx * 162
+                card = pygame.Rect(mx + 24, cy, 632, 148)
+                sel = self.thinking_anim_mode == m_key
+                pygame.draw.rect(screen, self.SELECTED_BG if sel else self.PANEL_2, card, border_radius=10)
+                pygame.draw.rect(screen, m_col if sel else self.BORDER, card, 2 if sel else 1, border_radius=10)
+
+                # Nút radio tròn
+                rad_c = (card.x + 24, card.y + 26)
+                pygame.draw.circle(screen, m_col if sel else self.MUTED, rad_c, 8, 2)
+                if sel:
+                    pygame.draw.circle(screen, m_col, rad_c, 4)
+
+                screen.blit(sec_font.render(m_title, True, self.TEXT if sel else self.MUTED), (card.x + 42, card.y + 15))
+                b_s = badge_f.render(m_badge, True, m_col if sel else self.MUTED)
+                b_rect = pygame.Rect(card.right - b_s.get_width() - 26, card.y + 14, b_s.get_width() + 14, 22)
+                pygame.draw.rect(screen, self.CLOCK_BG, b_rect, border_radius=5)
+                pygame.draw.rect(screen, m_col if sel else self.BORDER, b_rect, 1, border_radius=5)
+                screen.blit(b_s, b_s.get_rect(center=b_rect.center))
+
+                ly_txt = card.y + 50
+                for line in m_lines:
+                    screen.blit(tiny_f.render(line, True, self.TEXT if sel else self.MUTED), (card.x + 22, ly_txt))
+                    ly_txt += 28
+
+            note_box = pygame.Rect(mx + 24, my + 458, 632, 48)
+            pygame.draw.rect(screen, self.CARD_DARK, note_box, border_radius=8)
+            pygame.draw.rect(screen, self.BORDER, note_box, 1, border_radius=8)
+            n_t = tiny_f.render(
+                "Thay đổi áp dụng tức thì trong Tab Analysis -> Mô phỏng tư duy AI và không ảnh hưởng tốc độ suy nghĩ AI.",
+                True,
+                self.MUTED,
+            )
+            screen.blit(n_t, n_t.get_rect(center=note_box.center))
 
         # Nút Mặc định & Xong
         reset_btn = pygame.Rect(mx + 24, my + 524, 140, 36)
@@ -4185,6 +4266,15 @@ class ChessPygameApp:
         self.thinking_dropdown_scroll = 0
         self.thinking_pv_preview_plies = 0  # 0 = bàn gốc, 1..3 = xem trước thế cờ tưởng tượng theo PV
         self.thinking_status = "Sẵn sàng mô phỏng tư duy AI"
+        # Trạng thái nội suy chuyển động (Animation Tweening Engine — 60 FPS)
+        self._thinking_anim_last_step_key: Optional[tuple[Any, ...]] = None
+        self._thinking_step_enter_t: float = time.perf_counter()
+        self._thinking_pv_enter_t: float = time.perf_counter()
+        self._thinking_last_pv_plies: int = 0
+        self._thinking_last_frame_t: float = time.perf_counter()
+        self._thinking_lerp_timeline: float = 0.0
+        self._thinking_lerp_gauge: float = 50.0
+        self._thinking_lerp_bars: dict[str, float] = {}
 
     def _get_analysis_agent_lock(self, agent_id: str) -> threading.Lock:
         with self._analysis_cache_lock:
@@ -6260,8 +6350,8 @@ class ChessPygameApp:
         if 96 <= y <= 126 and 14 <= x <= 1266 and self.thinking_trace is not None and self.thinking_trace.steps:
             total = len(self.thinking_trace.steps)
             if total > 1:
-                ratio = max(0.0, min(1.0, (x - 320) / float(max(1, 1250 - 320))))
-                if x >= 310:
+                ratio = max(0.0, min(1.0, (x - 344) / 904.0))
+                if x >= 336:
                     self.thinking_playing = False
                     self.thinking_step_idx = round(ratio * (total - 1))
                     self.thinking_pv_preview_plies = 0
@@ -6299,8 +6389,82 @@ class ChessPygameApp:
             lines.append(current)
         return lines
 
-    def _draw_thinking_arrow(
+    def _get_font(self, pygame: Any, name: str, size: int, bold: bool = False) -> Any:
+        key = (name, int(size), bool(bold))
+        cached = self._font_cache.get(key)
+        if cached is None:
+            cached = pygame.font.SysFont(name, int(size), bold=bool(bold))
+            self._font_cache[key] = cached
+        return cached
+
+    @staticmethod
+    def _fmt_q(val: float) -> str:
+        v = 0.0 if abs(float(val)) < 0.005 else float(val)
+        return f"{v:+.2f}"
+
+    @staticmethod
+    def _ease_out_cubic(t: float) -> float:
+        c = max(0.0, min(1.0, float(t)))
+        return 1.0 - (1.0 - c) ** 3
+
+    @staticmethod
+    def _bezier_point(
+        p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float], t: float
+    ) -> tuple[float, float]:
+        u = 1.0 - t
+        return (
+            u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+            u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+        )
+
+    def _draw_bezier_curve(
         self,
+        screen: Any,
+        pygame: Any,
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        color: tuple[int, int, int],
+        width: int = 1,
+        steps: int = 14,
+    ) -> None:
+        pts = [self._bezier_point(p0, p1, p2, i / float(steps)) for i in range(steps + 1)]
+        if width <= 1:
+            pygame.draw.aalines(screen, color, False, pts)
+        else:
+            pygame.draw.lines(screen, color, False, pts, width)
+
+    @staticmethod
+    def _draw_glow_dot(
+        screen: Any,
+        pygame: Any,
+        pos: tuple[float, float],
+        color: tuple[int, int, int],
+        radius: int = 5,
+    ) -> None:
+        ix, iy = int(pos[0]), int(pos[1])
+        outer = (
+            min(255, int(color[0] * 0.55 + 40)),
+            min(255, int(color[1] * 0.55 + 40)),
+            min(255, int(color[2] * 0.55 + 40)),
+        )
+        pygame.draw.circle(screen, outer, (ix, iy), radius + 3, 2)
+        pygame.draw.circle(screen, color, (ix, iy), radius)
+        pygame.draw.circle(screen, (245, 250, 255), (ix, iy), max(2, radius - 2))
+
+    def _lerp_bar(self, key: str, target: float, alpha: float, initial: float = 0.0) -> float:
+        if len(self._thinking_lerp_bars) > 256:
+            self._thinking_lerp_bars.clear()
+        cur = self._thinking_lerp_bars.get(key, initial)
+        nxt = cur + (target - cur) * alpha
+        if abs(target - nxt) < 1e-4:
+            nxt = target
+        self._thinking_lerp_bars[key] = nxt
+        return nxt
+
+    def _draw_thinking_arrow_on_overlay(
+        self,
+        overlay: Any,
         screen: Any,
         pygame: Any,
         board_x: int,
@@ -6311,34 +6475,39 @@ class ChessPygameApp:
         color: tuple[int, int, int, int],
         width: int = 9,
         label: str = "",
+        grow_t: float = 1.0,
+        pulse_phase: Optional[float] = None,
     ) -> None:
         import math
 
         tile = board_size // 8
         fx, fy = self._screen_square(from_sq)
         tx, ty = self._screen_square(to_sq)
-        start_x = board_x + fx * tile + tile // 2
-        start_y = board_y + fy * tile + tile // 2
-        end_x = board_x + tx * tile + tile // 2
-        end_y = board_y + ty * tile + tile // 2
-        dx, dy = end_x - start_x, end_y - start_y
+        sx0 = fx * tile + tile // 2
+        sy0 = fy * tile + tile // 2
+        ex_full = tx * tile + tile // 2
+        ey_full = ty * tile + tile // 2
+
+        g = max(0.08, min(1.0, float(grow_t)))
+        end_x = sx0 + (ex_full - sx0) * g
+        end_y = sy0 + (ey_full - sy0) * g
+        dx, dy = end_x - sx0, end_y - sy0
         dist = math.hypot(dx, dy)
         if dist < 4.0:
             return
         ux, uy = dx / dist, dy / dist
         px, py = -uy, ux
-        head_len = 18.0
-        head_half_w = 11.5
+        head_len = min(18.0, dist * 0.45)
+        head_half_w = 11.5 * min(1.0, 0.6 + 0.4 * g)
         half_shaft = width / 2.0
         shaft_end_x = end_x - ux * head_len
         shaft_end_y = end_y - uy * head_len
 
-        overlay = pygame.Surface(self.WINDOW_SIZE, pygame.SRCALPHA)
         shaft_pts = [
-            (start_x + px * half_shaft, start_y + py * half_shaft),
+            (sx0 + px * half_shaft, sy0 + py * half_shaft),
             (shaft_end_x + px * half_shaft, shaft_end_y + py * half_shaft),
             (shaft_end_x - px * half_shaft, shaft_end_y - py * half_shaft),
-            (start_x - px * half_shaft, start_y - py * half_shaft),
+            (sx0 - px * half_shaft, sy0 - py * half_shaft),
         ]
         head_pts = [
             (end_x, end_y),
@@ -6347,14 +6516,19 @@ class ChessPygameApp:
         ]
         pygame.draw.polygon(overlay, color, shaft_pts)
         pygame.draw.polygon(overlay, color, head_pts)
-        pygame.draw.circle(overlay, color, (int(start_x), int(start_y)), int(half_shaft))
-        screen.blit(overlay, (0, 0))
+        pygame.draw.circle(overlay, color, (int(sx0), int(sy0)), int(half_shaft))
 
-        if label:
-            badge_font = pygame.font.SysFont("consolas", 10, bold=True)
+        # Chỉ chế độ Nâng cao (Cinematic) mới vẽ vệt sáng chạy dọc thân mũi tên
+        if pulse_phase is not None and g > 0.85:
+            pt_x = sx0 + (shaft_end_x - sx0) * pulse_phase
+            pt_y = sy0 + (shaft_end_y - sy0) * pulse_phase
+            pygame.draw.circle(overlay, (255, 255, 255, 210), (int(pt_x), int(pt_y)), max(3, int(half_shaft)))
+
+        if label and g > 0.65:
+            badge_font = self._get_font(pygame, "consolas", 10, bold=True)
             lbl_s = badge_font.render(label, True, (255, 255, 255))
-            mid_x = int(start_x * 0.38 + end_x * 0.62)
-            mid_y = int(start_y * 0.38 + end_y * 0.62)
+            mid_x = int(board_x + sx0 * 0.38 + end_x * 0.62)
+            mid_y = int(board_y + sy0 * 0.38 + end_y * 0.62)
             pill = pygame.Rect(0, 0, lbl_s.get_width() + 8, 16)
             pill.center = (mid_x, mid_y)
             pygame.draw.rect(screen, (15, 23, 38), pill, border_radius=4)
@@ -6371,6 +6545,12 @@ class ChessPygameApp:
         fen: str,
         heatmap: dict[int, float],
         arrows: list[dict[str, Any]],
+        slide_move: Optional[tuple[int, int, str, float]] = None,
+        arrow_grow_t: float = 1.0,
+        heatmap_fade: float = 1.0,
+        is_cinematic: bool = False,
+        elapsed: float = 1.0,
+        step_dur: float = 1.15,
     ) -> None:
         import chess
 
@@ -6382,33 +6562,49 @@ class ChessPygameApp:
         board = chess.Board(fen)
         pieces_sprites = self._get_mini_pieces(pygame, max(20, tile - 6))
 
+        # Dùng lại duy nhất 1 lớp overlay đúng cỡ bàn cờ (416×416) thay vì tạo Surface 1280×720 mỗi mũi tên
+        if self._thinking_board_overlay is None or self._thinking_board_overlay.get_size() != (board_size, board_size):
+            self._thinking_board_overlay = pygame.Surface((board_size, board_size), pygame.SRCALPHA)
+        overlay = self._thinking_board_overlay
+        overlay.fill((0, 0, 0, 0))
+
+        # 1. Vẽ nền 64 ô + gom lớp Heatmap vào chung 1 overlay (fade-in 1 lần rồi giữ ổn định, không nhấp nháy vô hạn)
+        hm_mul = max(0.0, min(1.0, float(heatmap_fade)))
         for sq in range(64):
             sx, sy = self._screen_square(sq)
             rect = pygame.Rect(board_x + sx * tile, board_y + sy * tile, tile, tile)
             color = self.LIGHT if (sx + sy) % 2 == 0 else self.DARK
             pygame.draw.rect(screen, color, rect)
 
-            # Vẽ lớp Heatmap (bản đồ nhiệt xác suất Policy / kiểm soát trung tâm)
-            if sq in heatmap:
+            if sq in heatmap and hm_mul > 0.01:
                 intensity = max(0.0, min(1.0, float(heatmap[sq])))
-                ov = pygame.Surface((tile, tile), pygame.SRCALPHA)
                 if intensity > 0.65:
-                    h_col = (249, 115, 22, int(90 + 115 * intensity))
+                    h_col = (249, 115, 22, int((90 + 115 * intensity) * hm_mul))
                 elif intensity > 0.35:
-                    h_col = (250, 204, 21, int(75 + 100 * intensity))
+                    h_col = (250, 204, 21, int((75 + 100 * intensity) * hm_mul))
                 else:
-                    h_col = (56, 189, 248, int(65 + 85 * intensity))
-                ov.fill(h_col)
-                screen.blit(ov, rect.topleft)
+                    h_col = (56, 189, 248, int((65 + 85 * intensity) * hm_mul))
+                pygame.draw.rect(overlay, h_col, pygame.Rect(sx * tile, sy * tile, tile, tile))
 
+        if heatmap:
+            screen.blit(overlay, (board_x, board_y))
+            overlay.fill((0, 0, 0, 0))
+
+        # 2. Vẽ quân cờ (nếu đang trượt quân PV thì ẩn quân ở ô đích và vẽ bóng trượt mượt)
+        hide_dest_sq = slide_move[1] if (slide_move is not None and slide_move[3] < 0.999) else -1
+        for sq in range(64):
+            if sq == hide_dest_sq:
+                continue
             pc = board.piece_at(sq)
             if pc is not None:
+                sx, sy = self._screen_square(sq)
+                rect = pygame.Rect(board_x + sx * tile, board_y + sy * tile, tile, tile)
                 sym = pc.symbol()
                 sp = pieces_sprites.get(sym)
                 if sp is not None:
                     screen.blit(sp, sp.get_rect(center=rect.center))
                 else:
-                    gf = pygame.font.SysFont("segoeuisymbol", max(22, tile - 10))
+                    gf = self._get_font(pygame, "segoeuisymbol", max(22, tile - 10))
                     glyph = {
                         "K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙",
                         "k": "♚", "q": "♛", "r": "♜", "b": "♝", "n": "♞", "p": "♟",
@@ -6416,8 +6612,18 @@ class ChessPygameApp:
                     t_s = gf.render(glyph, True, (245, 248, 250) if sym.isupper() else (25, 32, 42))
                     screen.blit(t_s, t_s.get_rect(center=rect.center))
 
-        # Tọa độ bàn cờ a-h / 1-8
-        c_font = pygame.font.SysFont("segoeui", 10, bold=True)
+        if slide_move is not None and slide_move[3] < 0.999:
+            s_from, s_to, s_sym, s_prog = slide_move
+            fx, fy = self._screen_square(s_from)
+            tx, ty = self._screen_square(s_to)
+            cx = board_x + (fx + (tx - fx) * s_prog) * tile + tile // 2
+            cy = board_y + (fy + (ty - fy) * s_prog) * tile + tile // 2
+            sp = pieces_sprites.get(s_sym)
+            if sp is not None:
+                screen.blit(sp, sp.get_rect(center=(int(cx), int(cy))))
+
+        # 3. Tọa độ bàn cờ a-h / 1-8
+        c_font = self._get_font(pygame, "segoeui", 10, bold=True)
         files = "abcdefgh" if not self.flipped else "hgfedcba"
         ranks = "12345678" if self.flipped else "87654321"
         for i, f_ch in enumerate(files):
@@ -6429,29 +6635,63 @@ class ChessPygameApp:
             lbl = c_font.render(r_ch, True, col_c)
             screen.blit(lbl, (board_x + 3, board_y + i * tile + 2))
 
-        # Vẽ danh sách mũi tên tư duy
-        for arr in arrows:
-            self._draw_thinking_arrow(
-                screen,
-                pygame,
-                board_x,
-                board_y,
-                board_size,
-                arr["from_sq"],
-                arr["to_sq"],
-                arr["color"],
-                width=int(arr.get("width", 9)),
-                label=str(arr.get("label", "")),
-            )
+        # 4. Vẽ tất cả mũi tên vào chung 1 overlay rồi blit 1 lần duy nhất
+        if arrows:
+            # Chế độ Nâng cao: tia sáng chạy ĐÚNG 1 LẦN dọc mũi tên chính ngay sau khi mũi tên mọc xong rồi tắt hẳn
+            pulse_val: Optional[float] = None
+            if is_cinematic:
+                p_dur = max(0.18, float(step_dur) * 0.45)
+                t_p = (elapsed - 0.18) / p_dur
+                if 0.0 <= t_p <= 1.0:
+                    pulse_val = t_p
+            pending_labels: list[dict[str, Any]] = []
+            for a_idx, arr in enumerate(arrows):
+                self._draw_thinking_arrow_on_overlay(
+                    overlay,
+                    screen,
+                    pygame,
+                    board_x,
+                    board_y,
+                    board_size,
+                    arr["from_sq"],
+                    arr["to_sq"],
+                    arr["color"],
+                    width=int(arr.get("width", 9)),
+                    label="",
+                    grow_t=arrow_grow_t,
+                    pulse_phase=pulse_val if (is_cinematic and a_idx == 0) else None,
+                )
+                if arr.get("label") and arrow_grow_t > 0.65:
+                    pending_labels.append(arr)
+            screen.blit(overlay, (board_x, board_y))
+            badge_font = self._get_font(pygame, "consolas", 10, bold=True)
+            for arr in pending_labels:
+                fx, fy = self._screen_square(arr["from_sq"])
+                tx, ty = self._screen_square(arr["to_sq"])
+                sx0 = board_x + fx * tile + tile // 2
+                sy0 = board_y + fy * tile + tile // 2
+                ex0 = board_x + tx * tile + tile // 2
+                ey0 = board_y + ty * tile + tile // 2
+                ex_cur = sx0 + (ex0 - sx0) * arrow_grow_t
+                ey_cur = sy0 + (ey0 - sy0) * arrow_grow_t
+                lbl_s = badge_font.render(str(arr.get("label", "")), True, (255, 255, 255))
+                mid_x = int(sx0 * 0.38 + ex_cur * 0.62)
+                mid_y = int(sy0 * 0.38 + ey_cur * 0.62)
+                pill = pygame.Rect(0, 0, lbl_s.get_width() + 8, 16)
+                pill.center = (mid_x, mid_y)
+                pygame.draw.rect(screen, (15, 23, 38), pill, border_radius=4)
+                pygame.draw.rect(screen, arr["color"][:3], pill, 1, border_radius=4)
+                screen.blit(lbl_s, lbl_s.get_rect(center=pill.center))
 
     def _draw_thinking_submode(self, screen: Any, pygame: Any) -> None:
         import chess
+        import math
 
         self._draw_background_layer(screen, pygame, pygame.Rect(0, self.TAB_HEIGHT, 1280, 716))
-        font = pygame.font.SysFont("segoeui", 14, bold=True)
-        sec_font = pygame.font.SysFont("segoeui", 13, bold=True)
-        small = pygame.font.SysFont("segoeui", 12)
-        mono = pygame.font.SysFont("consolas", 12, bold=True)
+        font = self._get_font(pygame, "segoeui", 14, bold=True)
+        sec_font = self._get_font(pygame, "segoeui", 13, bold=True)
+        small = self._get_font(pygame, "segoeui", 12)
+        mono = self._get_font(pygame, "consolas", 12, bold=True)
 
         # --- 1. THANH ĐIỀU KHIỂN TRÊN CÙNG (y: 44..92) ---
         top_bar = pygame.Rect(0, self.TAB_HEIGHT, 1280, 48)
@@ -6495,8 +6735,7 @@ class ChessPygameApp:
         screen.blit(small.render("▲" if self.thinking_dropdown_open else "▼", True, self.ACCENT), (578, 60))
 
         # Cụm nút phát lại (Playback): |< | < | Play/Pause | > | >|
-        play_lbl = "||" if self.thinking_playing else "▶"
-        for idx, lbl in enumerate(("|<", "<", play_lbl, ">", ">|")):
+        for idx, lbl in enumerate(("|<", "<", "", ">", ">|")):
             pb = pygame.Rect(608 + idx * 44, 52, 40, 32)
             is_play = idx == 2
             pygame.draw.rect(
@@ -6512,8 +6751,21 @@ class ChessPygameApp:
                 2 if (is_play and self.thinking_playing) else 1,
                 border_radius=6,
             )
-            t_s = mono.render(lbl, True, self.GREEN if (is_play and self.thinking_playing) else self.TEXT)
-            screen.blit(t_s, t_s.get_rect(center=pb.center))
+            if is_play:
+                ic_col = self.GREEN if self.thinking_playing else self.TEXT
+                ic_name = "square-pause" if self.thinking_playing else "play"
+                ic_surf = self._get_icon(pygame, ic_name, 15, ic_col)
+                if ic_surf is not None:
+                    screen.blit(ic_surf, ic_surf.get_rect(center=pb.center))
+                elif self.thinking_playing:
+                    pygame.draw.rect(screen, ic_col, pygame.Rect(pb.centerx - 5, pb.centery - 6, 3, 12), border_radius=1)
+                    pygame.draw.rect(screen, ic_col, pygame.Rect(pb.centerx + 2, pb.centery - 6, 3, 12), border_radius=1)
+                else:
+                    pts = [(pb.centerx - 4, pb.centery - 6), (pb.centerx - 4, pb.centery + 6), (pb.centerx + 6, pb.centery)]
+                    pygame.draw.polygon(screen, ic_col, pts)
+            else:
+                t_s = mono.render(lbl, True, self.TEXT)
+                screen.blit(t_s, t_s.get_rect(center=pb.center))
 
         # Tốc độ phát: 0.5x | 1x | 2x | 4x
         for idx, spd in enumerate((0.5, 1.0, 2.0, 4.0)):
@@ -6547,7 +6799,6 @@ class ChessPygameApp:
             busy = self.thinking_future is not None and not self.thinking_future.done()
             msg = self.thinking_status if busy else "Chưa có dữ liệu mô phỏng. Bấm 'Chạy lại mô phỏng'."
             screen.blit(sec_font.render(msg, True, self.ACCENT if busy else self.MUTED), (28, 102))
-            # Vẽ bàn cờ chờ ở bên trái
             self._draw_thinking_board(
                 screen, pygame, 26, 140, 416, str(self.analysis_env.render("fen")), {}, []
             )
@@ -6560,6 +6811,45 @@ class ChessPygameApp:
             total_steps = len(trace.steps)
             self.thinking_step_idx = max(0, min(total_steps - 1, self.thinking_step_idx))
             step = trace.steps[self.thinking_step_idx]
+
+            # Tính bộ đếm thời gian & hệ số nội suy chuyển động (Standard vs Cinematic)
+            now = time.perf_counter()
+            dt = max(0.001, min(0.05, now - self._thinking_last_frame_t))
+            self._thinking_last_frame_t = now
+            step_key = (id(trace), self.thinking_step_idx)
+            if step_key != self._thinking_anim_last_step_key:
+                prev_trace_id = self._thinking_anim_last_step_key[0] if self._thinking_anim_last_step_key else None
+                self._thinking_anim_last_step_key = step_key
+                self._thinking_step_enter_t = now
+                if prev_trace_id != id(trace):
+                    self._thinking_lerp_bars.clear()
+                    self._thinking_lerp_timeline = 0.0
+                    self._thinking_lerp_gauge = 50.0
+            if self.thinking_pv_preview_plies != self._thinking_last_pv_plies:
+                self._thinking_last_pv_plies = self.thinking_pv_preview_plies
+                self._thinking_pv_enter_t = now
+
+            elapsed = max(0.0, now - self._thinking_step_enter_t)
+            pv_elapsed = max(0.0, now - self._thinking_pv_enter_t)
+            lerp_alpha = 1.0 - math.exp(-13.0 * dt)
+            is_cinematic = self.thinking_anim_mode == "cinematic"
+            step_interval = max(0.25, 1.35 / float(max(0.25, self.thinking_speed)))
+            step_dur = max(0.24, min(1.18, step_interval * 0.88))
+            flow_t = min(1.0, elapsed / step_dur)
+            flow_active = elapsed < step_dur
+            arrow_grow_t = self._ease_out_cubic(elapsed / min(0.24, step_dur * 0.35))
+            heatmap_fade = self._ease_out_cubic(elapsed / min(0.32, step_dur * 0.40)) if is_cinematic else 1.0
+            anim_ctx = {
+                "now": now,
+                "dt": dt,
+                "elapsed": elapsed,
+                "step_dur": step_dur,
+                "flow_t": flow_t,
+                "flow_active": flow_active,
+                "lerp_alpha": lerp_alpha,
+                "is_cinematic": is_cinematic,
+                "step_idx": self.thinking_step_idx,
+            }
 
             # Nhãn pha (Phase Badge) + bộ đếm bước
             phase_colors = {
@@ -6583,48 +6873,62 @@ class ChessPygameApp:
             p_col = phase_colors.get(step.phase, self.ACCENT)
             badge_r = pygame.Rect(22, 101, 116, 20)
             pygame.draw.rect(screen, self.CLOCK_BG, badge_r, border_radius=5)
-            pygame.draw.rect(screen, p_col, badge_r, 1, border_radius=5)
-            b_t = pygame.font.SysFont("consolas", 11, bold=True).render(step.phase, True, p_col)
+            pygame.draw.rect(screen, p_col, badge_r, 2 if (is_cinematic and flow_active and flow_t < 0.35) else 1, border_radius=5)
+            b_t = self._get_font(pygame, "consolas", 11, bold=True).render(step.phase, True, p_col)
             screen.blit(b_t, b_t.get_rect(center=badge_r.center))
 
             step_cnt = mono.render(f"Bước {self.thinking_step_idx + 1}/{total_steps}", True, self.TEXT)
-            screen.blit(step_cnt, (150, 104))
-            screen.blit(small.render("Click thanh để tua:", True, self.MUTED), (218, 103))
+            screen.blit(step_cnt, (148, 104))
+            screen.blit(small.render("Click thanh để tua:", True, self.MUTED), (236, 103))
 
-            # Thanh trượt tiến trình các bước tư duy
-            track_x, track_w, track_y = 326, 922, 111
+            # Thanh trượt tiến trình các bước tư duy (nội suy mượt trong cả 2 chế độ)
+            track_x, track_w, track_y = 344, 904, 111
             pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(track_x, track_y - 3, track_w, 6), border_radius=3)
-            ratio = self.thinking_step_idx / float(max(1, total_steps - 1))
-            fill_w = int(track_w * ratio)
+            target_ratio = self.thinking_step_idx / float(max(1, total_steps - 1))
+            self._thinking_lerp_timeline += (target_ratio - self._thinking_lerp_timeline) * lerp_alpha
+            if abs(target_ratio - self._thinking_lerp_timeline) < 0.002:
+                self._thinking_lerp_timeline = target_ratio
+            fill_w = int(track_w * self._thinking_lerp_timeline)
             if fill_w > 0:
                 pygame.draw.rect(screen, p_col, pygame.Rect(track_x, track_y - 3, fill_w, 6), border_radius=3)
             for i in range(total_steps):
                 dx = track_x + int(track_w * (i / float(max(1, total_steps - 1))))
                 dot_c = p_col if i <= self.thinking_step_idx else self.BORDER_STRONG
-                pygame.draw.circle(screen, dot_c, (dx, track_y), 5 if i == self.thinking_step_idx else 3)
+                pygame.draw.circle(screen, dot_c, (dx, track_y), 3)
+            cur_dx = track_x + fill_w
+            if is_cinematic and flow_active:
+                pygame.draw.circle(screen, p_col, (cur_dx, track_y), 8, 1)
+            pygame.draw.circle(screen, p_col, (cur_dx, track_y), 5)
 
             # --- 3. CỘT TRÁI: BÀN CỜ TƯ DUY (416×416) & KHUNG GIẢI THÍCH ---
             left_card = pygame.Rect(14, 134, 440, 612)
             pygame.draw.rect(screen, self.SIDEBAR, left_card, border_radius=10)
             pygame.draw.rect(screen, self.BORDER, left_card, 1, border_radius=10)
 
-            # Tính thế cờ hiển thị: nếu người dùng đang bấm xem trước nước PV tưởng tượng thì đẩy bước trên bàn cờ
+            # Tính thế cờ hiển thị + thông tin trượt quân cờ mượt khi bấm xem trước PV
             display_fen = step.preview_fen
             display_arrows = step.arrows
             display_heat = step.heatmap
+            slide_move: Optional[tuple[int, int, str, float]] = None
             pv_sans = step.payload.get("pv_sans") or []
             if self.thinking_pv_preview_plies > 0 and pv_sans:
                 try:
                     b_pv = chess.Board(step.preview_fen)
                     last_pv_mv = None
+                    last_sym = ""
                     for san_s in pv_sans[: self.thinking_pv_preview_plies]:
                         mv_p = b_pv.parse_san(san_s)
+                        pc_before = b_pv.piece_at(mv_p.from_square)
+                        last_sym = pc_before.symbol() if pc_before is not None else ""
                         b_pv.push(mv_p)
                         last_pv_mv = mv_p
                     display_fen = b_pv.fen()
                     display_heat = {}
-                    display_arrows = (
-                        [
+                    if last_pv_mv is not None:
+                        pv_prog = self._ease_out_cubic(pv_elapsed / 0.22)
+                        if last_sym and pv_prog < 0.999:
+                            slide_move = (last_pv_mv.from_square, last_pv_mv.to_square, last_sym, pv_prog)
+                        display_arrows = [
                             {
                                 "from_sq": last_pv_mv.from_square,
                                 "to_sq": last_pv_mv.to_square,
@@ -6633,18 +6937,33 @@ class ChessPygameApp:
                                 "label": f"PV#{self.thinking_pv_preview_plies}",
                             }
                         ]
-                        if last_pv_mv is not None
-                        else []
-                    )
+                    else:
+                        display_arrows = []
                 except Exception:
                     pass
 
-            self._draw_thinking_board(screen, pygame, 26, 144, 416, display_fen, display_heat, display_arrows)
+            self._draw_thinking_board(
+                screen,
+                pygame,
+                26,
+                144,
+                416,
+                display_fen,
+                display_heat,
+                display_arrows,
+                slide_move=slide_move,
+                arrow_grow_t=arrow_grow_t if self.thinking_pv_preview_plies == 0 else self._ease_out_cubic(pv_elapsed / 0.22),
+                heatmap_fade=heatmap_fade,
+                is_cinematic=is_cinematic,
+                elapsed=elapsed,
+                step_dur=step_dur,
+            )
 
             # Thẻ giải thích bằng ngôn ngữ tự nhiên phía dưới bàn cờ
             exp_rect = pygame.Rect(24, 570, 420, 132)
             pygame.draw.rect(screen, self.CARD_DARK, exp_rect, border_radius=8)
-            pygame.draw.rect(screen, p_col, exp_rect, 1, border_radius=8)
+            exp_border_w = 2 if (is_cinematic and flow_active and flow_t < 0.35) else 1
+            pygame.draw.rect(screen, p_col, exp_rect, exp_border_w, border_radius=8)
             screen.blit(sec_font.render(step.title[:54], True, p_col), (34, 578))
 
             wrapped = self._wrap_text_lines(step.explanation, small, 400, max_lines=4)
@@ -6653,9 +6972,13 @@ class ChessPygameApp:
                 screen.blit(small.render(ln, True, self.TEXT), (34, ey))
                 ey += 19
 
-            # Dòng kết luận Best Move + Eval
-            foot_str = f"Kết luận {trace.agent_name}:  {trace.best_move_san} ({trace.best_move_uci})   |   Eval: {trace.eval_display}"
-            screen.blit(mono.render(foot_str[:54], True, self.GREEN), (34, 682))
+            # Dòng kết luận Best Move + Eval (gọn gàng, không bao giờ bị cắt xén)
+            foot_font = self._get_font(pygame, "consolas", 11, bold=True)
+            if trace.family == "random":
+                foot_str = f"Chốt: {trace.best_move_san} ({trace.best_move_uci})  |  Eval: {trace.eval_display}"
+            else:
+                foot_str = f"Chốt: {trace.best_move_san} ({trace.best_move_uci})  |  Eval (Trắng): {trace.eval_display}"
+            screen.blit(foot_font.render(foot_str[:62], True, self.GREEN), (34, 682))
 
             # Thanh chọn xem trước thế cờ tưởng tượng theo PV (nếu có PV)
             if pv_sans:
@@ -6682,15 +7005,15 @@ class ChessPygameApp:
             pygame.draw.rect(screen, self.BORDER, right_panel, 1, border_radius=10)
 
             if trace.family == "random":
-                self._draw_thinking_random(screen, pygame, right_panel, step, font, sec_font, small, mono)
+                self._draw_thinking_random(screen, pygame, right_panel, step, font, sec_font, small, mono, anim_ctx)
             elif trace.family == "heuristic":
-                self._draw_thinking_heuristic(screen, pygame, right_panel, step, font, sec_font, small, mono)
+                self._draw_thinking_heuristic(screen, pygame, right_panel, step, font, sec_font, small, mono, anim_ctx)
             elif trace.family == "alphabeta":
-                self._draw_thinking_alphabeta(screen, pygame, right_panel, step, font, sec_font, small, mono)
+                self._draw_thinking_alphabeta(screen, pygame, right_panel, step, font, sec_font, small, mono, anim_ctx)
             elif trace.family == "neural":
-                self._draw_thinking_neural(screen, pygame, right_panel, step, font, sec_font, small, mono)
+                self._draw_thinking_neural(screen, pygame, right_panel, step, font, sec_font, small, mono, anim_ctx)
             elif trace.family == "mcts":
-                self._draw_thinking_mcts(screen, pygame, right_panel, step, font, sec_font, small, mono)
+                self._draw_thinking_mcts(screen, pygame, right_panel, step, font, sec_font, small, mono, anim_ctx)
 
         # Vẽ Dropdown chọn Agent trên cùng nếu đang mở
         if self.thinking_dropdown_open:
@@ -6716,14 +7039,28 @@ class ChessPygameApp:
             pygame.draw.rect(screen, self.ACCENT, pygame.Rect(sb.x, th_y, 6, th_h), border_radius=3)
 
     def _draw_thinking_random(
-        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+        self,
+        screen: Any,
+        pygame: Any,
+        panel: Any,
+        step: Any,
+        font: Any,
+        sec_font: Any,
+        small: Any,
+        mono: Any,
+        anim_ctx: dict[str, Any],
     ) -> None:
+        import math
+
         x0, y0 = panel.x + 18, panel.y + 16
         screen.blit(font.render("LEVEL 1 · RANDOM BASELINE (PHÂN PHỐI ĐỒNG ĐỀU 1/N)", True, self.ACCENT), (x0, y0))
         payload = step.payload
         legal_cnt = int(payload.get("legal_count", 0))
         u_prob = float(payload.get("uniform_prob", 0.0))
-        pool = payload.get("pool", [])
+        pool = payload.get("pool", [])[:12]
+        elapsed = float(anim_ctx["elapsed"])
+        lerp_alpha = float(anim_ctx["lerp_alpha"])
+        is_cinematic = bool(anim_ctx["is_cinematic"])
 
         info_box = pygame.Rect(x0, y0 + 30, panel.width - 36, 56)
         pygame.draw.rect(screen, self.CARD_DARK, info_box, border_radius=8)
@@ -6745,26 +7082,65 @@ class ChessPygameApp:
             (info_box.x + 14, info_box.y + 32),
         )
 
+        # Chế độ Nâng cao: hiệu ứng con trỏ quay xổ số (Roulette Sweep) chạy 1 lần chậm dần rồi dừng hẳn ở ô được chọn
+        step_dur = float(anim_ctx.get("step_dur", 1.15))
+        flow_active = bool(anim_ctx.get("flow_active", False))
+        sweep_dur = min(0.72, step_dur * 0.68)
+        roulette_idx = -1
+        roulette_settled = True
+        if is_cinematic and step.phase == "RANDOM_DRAW" and pool:
+            sel_idx = next((i for i, it in enumerate(pool) if it.get("selected")), 0)
+            if elapsed < sweep_dur:
+                roulette_settled = False
+                total_hops = len(pool) * 2 + sel_idx
+                cur_hop = int(self._ease_out_cubic(elapsed / max(0.05, sweep_dur)) * total_hops)
+                roulette_idx = cur_hop % len(pool)
+
         # Biểu đồ thanh phân phối đều của tập nước đi hợp lệ
+        target_ratio = min(1.0, u_prob * 4.0)
         y = y0 + 106
-        for item in pool[:12]:
-            is_sel = bool(item.get("selected", False))
+        for idx, item in enumerate(pool):
+            is_sel = bool(item.get("selected", False)) and roulette_settled
+            is_sweep = (idx == roulette_idx) and (not roulette_settled)
             row_r = pygame.Rect(x0, y, panel.width - 36, 32)
-            pygame.draw.rect(screen, self.SELECTED_BG if is_sel else self.SURFACE, row_r, border_radius=6)
-            pygame.draw.rect(screen, self.GREEN if is_sel else self.BORDER, row_r, 2 if is_sel else 1, border_radius=6)
-            screen.blit(mono.render(f"{item['san']:<8} ({item['uci']})", True, self.GREEN if is_sel else self.TEXT), (row_r.x + 12, row_r.y + 8))
+            bg_c = self.SELECTED_BG if (is_sel or is_sweep) else self.SURFACE
+            bd_c = self.GREEN if is_sel else (self.ORANGE if is_sweep else self.BORDER)
+            bd_w = 2 if (is_sel or is_sweep) else 1
+            pygame.draw.rect(screen, bg_c, row_r, border_radius=6)
+            pygame.draw.rect(screen, bd_c, row_r, bd_w, border_radius=6)
+
+            screen.blit(
+                mono.render(f"{item['san']:<8} ({item['uci']})", True, self.GREEN if is_sel else (self.ORANGE if is_sweep else self.TEXT)),
+                (row_r.x + 12, row_r.y + 8),
+            )
             bar_bg = pygame.Rect(row_r.x + 175, row_r.y + 10, 450, 12)
             pygame.draw.rect(screen, self.CLOCK_BG, bar_bg, border_radius=5)
-            bar_w = max(8, int(450 * min(1.0, u_prob * 4.0)))
-            pygame.draw.rect(screen, self.GREEN if is_sel else self.ACCENT, pygame.Rect(bar_bg.x, bar_bg.y, bar_w, 12), border_radius=5)
-            tag = "ĐƯỢC CHỌN" if is_sel else f"{u_prob * 100:.1f}%"
-            t_s = mono.render(tag, True, self.GREEN if is_sel else self.MUTED)
+            sm_ratio = self._lerp_bar(f"rand_{idx}", target_ratio, lerp_alpha)
+            bar_w = max(8, int(450 * sm_ratio))
+            bar_col = self.GREEN if is_sel else (self.ORANGE if is_sweep else self.ACCENT)
+            pygame.draw.rect(screen, bar_col, pygame.Rect(bar_bg.x, bar_bg.y, bar_w, 12), border_radius=5)
+            if is_cinematic and is_sel and flow_active:
+                self._draw_glow_dot(screen, pygame, (bar_bg.x + bar_w, bar_bg.centery), self.GREEN, radius=4)
+
+            tag = "ĐƯỢC CHỌN" if is_sel else ("QUÉT..." if is_sweep else f"{u_prob * 100:.1f}%")
+            t_s = mono.render(tag, True, self.GREEN if is_sel else (self.ORANGE if is_sweep else self.MUTED))
             screen.blit(t_s, (row_r.right - t_s.get_width() - 12, row_r.y + 8))
             y += 38
 
     def _draw_thinking_heuristic(
-        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+        self,
+        screen: Any,
+        pygame: Any,
+        panel: Any,
+        step: Any,
+        font: Any,
+        sec_font: Any,
+        small: Any,
+        mono: Any,
+        anim_ctx: dict[str, Any],
     ) -> None:
+        import math
+
         x0, y0 = panel.x + 18, panel.y + 16
         screen.blit(font.render("LEVEL 2 · PHỄU 6 TẦNG LUẬT HEURISTIC & GIẢI QUYẾT XUNG ĐỘT", True, self.ACCENT), (x0, y0))
         payload = step.payload
@@ -6773,6 +7149,8 @@ class ChessPygameApp:
         conflicts = payload.get("conflicts", [])
         active_san = payload.get("active_san")
         active_tier = payload.get("active_tier")
+        elapsed = float(anim_ctx["elapsed"])
+        is_cinematic = bool(anim_ctx["is_cinematic"])
 
         # 1. Phễu 6 tầng ưu tiên (T1 -> T6)
         tier_meta = [
@@ -6783,18 +7161,24 @@ class ChessPygameApp:
             (5, "T5 · Avoid Stale", (249, 115, 22)),
             (6, "T6 · Avoid Mate", (239, 68, 68)),
         ]
+        # Chế độ Nâng cao: quét 1 lượt tuần tự T1 -> T6 ở pha INIT rồi dừng hẳn (không lặp vô hạn)
+        flow_t = float(anim_ctx.get("flow_t", 1.0))
+        flow_active = bool(anim_ctx.get("flow_active", False))
+        scan_tier_idx = min(5, int((flow_t / 0.88) * 6)) if (is_cinematic and step.phase == "INIT" and flow_active and flow_t < 0.88) else -1
         card_w = 122
         for idx, (t_num, t_lbl, t_col) in enumerate(tier_meta):
             bx = x0 + idx * (card_w + 6)
             by = y0 + 28
             cnt = int(tier_counts.get(t_num, 0))
-            is_act = active_tier == t_num
+            is_act = active_tier == t_num or (idx == scan_tier_idx)
             cr = pygame.Rect(bx, by, card_w, 56)
             pygame.draw.rect(screen, self.SELECTED_BG if is_act else self.CARD_DARK, cr, border_radius=7)
             pygame.draw.rect(screen, t_col if (is_act or cnt > 0) else self.BORDER, cr, 2 if is_act else 1, border_radius=7)
-            screen.blit(small.render(t_lbl, True, t_col if cnt > 0 else self.MUTED), (bx + 8, by + 6))
+            screen.blit(small.render(t_lbl, True, t_col if (cnt > 0 or is_act) else self.MUTED), (bx + 8, by + 6))
             c_txt = font.render(f"{cnt} nước", True, self.TEXT if cnt > 0 else self.MUTED)
             screen.blit(c_txt, (bx + 8, by + 28))
+            if is_cinematic and is_act and flow_active and flow_t < 0.72:
+                self._draw_glow_dot(screen, pygame, (cr.right - 12, cr.y + 12), t_col, radius=3)
 
         # 2. Bảng giải trình điểm thành phần của Top ứng viên
         screen.blit(sec_font.render("BẢNG PHÂN RÃ ĐIỂM THÀNH PHẦN (TOP 8 ỨNG VIÊN)", True, self.MUTED), (x0, y0 + 96))
@@ -6824,16 +7208,21 @@ class ChessPygameApp:
                 border_radius=5,
             )
             if is_act:
-                pygame.draw.rect(screen, self.GREEN, rr, 1, border_radius=5)
+                pygame.draw.rect(screen, self.GREEN, rr, 2 if is_cinematic else 1, border_radius=5)
+                if is_cinematic:
+                    # Thanh đèn nhấn chạy dọc lề trái hàng đang xét
+                    pygame.draw.rect(screen, self.GREEN, pygame.Rect(rr.x + 2, rr.y + 4, 4, rr.height - 8), border_radius=2)
             t_num = int(row.get("tier", 3))
             t_col = tier_meta[max(0, min(5, t_num - 1))][2]
+            threat_val = float(row.get("threat", 0))
+            threat_txt = f"-{threat_val:.0f}" if threat_val >= 0.5 else "0"
             vals = [
                 (str(row.get("san", "")), self.GREEN if idx == 0 else self.TEXT),
                 (f"T{t_num}", t_col),
                 (str(row.get("rule", ""))[:20], self.TEXT),
                 (f"{float(row.get('static_eval', 0)):+.0f}", self.TEXT),
                 (f"{float(row.get('center_bonus', 0)):+.0f}", self.ACCENT),
-                (f"-{float(row.get('threat', 0)):.0f}", (239, 68, 68) if float(row.get("threat", 0)) >= 100 else self.MUTED),
+                (threat_txt, (239, 68, 68) if threat_val >= 100 else self.MUTED),
                 (f"{float(row.get('score', 0)):+.0f}", self.GREEN if idx == 0 else self.TEXT),
                 ("CÓ" if row.get("is_conflict") else "-", (249, 115, 22) if row.get("is_conflict") else self.MUTED),
             ]
@@ -6844,7 +7233,14 @@ class ChessPygameApp:
         # 3. Khung Xung đột luật đã phát hiện
         conf_box = pygame.Rect(x0, y0 + 424, panel.width - 36, 154)
         pygame.draw.rect(screen, self.CARD_DARK, conf_box, border_radius=8)
-        pygame.draw.rect(screen, (249, 115, 22) if conflicts else self.BORDER, conf_box, 1, border_radius=8)
+        conf_hi = bool(conflicts) and (step.phase == "CONFLICT" or (is_cinematic and flow_active and flow_t < 0.55))
+        pygame.draw.rect(
+            screen,
+            (249, 115, 22) if conflicts else self.BORDER,
+            conf_box,
+            2 if conf_hi else 1,
+            border_radius=8,
+        )
         screen.blit(
             sec_font.render(f"PHÁT HIỆN XUNG ĐỘT LUẬT ({len(conflicts)} trường hợp)", True, (249, 115, 22) if conflicts else self.MUTED),
             (conf_box.x + 12, conf_box.y + 8),
@@ -6862,8 +7258,19 @@ class ChessPygameApp:
                 cy += 26
 
     def _draw_thinking_alphabeta(
-        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+        self,
+        screen: Any,
+        pygame: Any,
+        panel: Any,
+        step: Any,
+        font: Any,
+        sec_font: Any,
+        small: Any,
+        mono: Any,
+        anim_ctx: dict[str, Any],
     ) -> None:
+        import math
+
         x0, y0 = panel.x + 18, panel.y + 16
         payload = step.payload
         depth = int(payload.get("depth", 1))
@@ -6873,6 +7280,13 @@ class ChessPygameApp:
         id_hist = payload.get("id_history", [])
         tree_nodes = payload.get("tree_nodes", [])
         pv_sans = payload.get("pv_sans", [])
+        elapsed = float(anim_ctx["elapsed"])
+        is_cinematic = bool(anim_ctx["is_cinematic"])
+
+        c_mono11 = self._get_font(pygame, "consolas", 11)
+        c_mono10 = self._get_font(pygame, "consolas", 10)
+        c_mono10b = self._get_font(pygame, "consolas", 10, bold=True)
+        c_mono9b = self._get_font(pygame, "consolas", 9, bold=True)
 
         screen.blit(font.render("LEVEL 3 · CÂY TÌM KIẾM ALPHA-BETA, CẮT TỈA BETA CUTOFF & ITERATIVE DEEPENING", True, self.ACCENT), (x0, y0))
 
@@ -6907,12 +7321,16 @@ class ChessPygameApp:
             pygame.draw.circle(screen, l_col, (lx + 5, tree_box.y + 15), 5)
             screen.blit(small.render(l_txt, True, self.MUTED), (lx + 15, tree_box.y + 7))
             lx += 168
+        persp_t = small.render("Điểm theo bên Trắng", True, self.MUTED)
+        screen.blit(persp_t, (tree_box.right - persp_t.get_width() - 12, tree_box.y + 7))
 
-        # Vẽ nút gốc (ROOT)
-        root_rect = pygame.Rect(tree_box.centerx - 62, tree_box.y + 34, 124, 34)
+        # Vẽ nút gốc (ROOT) rõ lượt đi Trắng (MAX) hay Đen (MIN trong hệ quy chiếu Trắng)
+        turn_is_white = bool(payload.get("turn_is_white", True))
+        root_rect = pygame.Rect(tree_box.centerx - 82, tree_box.y + 34, 164, 34)
         pygame.draw.rect(screen, self.SELECTED_BG, root_rect, border_radius=8)
         pygame.draw.rect(screen, self.ACCENT, root_rect, 2, border_radius=8)
-        r_lbl = mono.render("ROOT (MAX)", True, self.TEXT)
+        root_lbl_txt = "ROOT (Trắng · MAX)" if turn_is_white else "ROOT (Đen · MIN)"
+        r_lbl = mono.render(root_lbl_txt, True, self.TEXT)
         screen.blit(r_lbl, r_lbl.get_rect(center=root_rect.center))
 
         if not tree_nodes:
@@ -6921,42 +7339,240 @@ class ChessPygameApp:
         else:
             n_d1 = len(tree_nodes)
             slot_w = (tree_box.width - 28) // max(1, n_d1)
+            flow_t = float(anim_ctx.get("flow_t", 1.0))
+            flow_active = bool(anim_ctx.get("flow_active", False))
+            is_decision = step.phase == "DECISION"
+            # Các nhánh phụ (không phải PV) sẽ được duyệt tuần tự từ trái sang phải trong khoảng [0.44 .. 0.98]
+            non_pv_indices = [i for i, nd in enumerate(tree_nodes) if nd.get("status") != "pv"]
+            non_pv_rank = {i: r for r, i in enumerate(non_pv_indices)}
+            n_non_pv = max(1, len(non_pv_indices))
+            pending_packets: list[tuple[tuple[float, float], tuple[int, int, int], int]] = []
+
             for idx, node in enumerate(tree_nodes):
                 cx = tree_box.x + 14 + idx * slot_w + slot_w // 2
                 cy = tree_box.y + 132
                 st = node.get("status", "eval")
-                n_col = (74, 222, 128) if st == "pv" else ((239, 68, 68) if st == "pruned" else (86, 166, 255))
+                final_col = (74, 222, 128) if st == "pv" else ((239, 68, 68) if st == "pruned" else (86, 166, 255))
                 n_rect = pygame.Rect(cx - 52, cy, 104, 46)
+                children = node.get("children", [])[:4]
+                sub_y = cy + 68
+                child_rects = [pygame.Rect(cx - 50, sub_y + c_i * 32, 100, 26) for c_i in range(len(children))]
 
-                # Đường nối từ Root -> Node tầng 1
-                pygame.draw.line(screen, n_col, root_rect.midbottom, n_rect.midtop, 3 if st == "pv" else 1)
-                pygame.draw.rect(screen, self.SELECTED_BG if st == "pv" else self.SURFACE, n_rect, border_radius=7)
-                pygame.draw.rect(screen, n_col, n_rect, 2 if st == "pv" else 1, border_radius=7)
-                screen.blit(mono.render(str(node.get("san", ""))[:8], True, n_col), (n_rect.x + 8, n_rect.y + 5))
-                screen.blit(small.render(str(node.get("score_str", "")), True, self.TEXT), (n_rect.x + 8, n_rect.y + 24))
-                if st == "pv":
-                    pv_t = pygame.font.SysFont("consolas", 10, bold=True).render("PV", True, (74, 222, 128))
-                    screen.blit(pv_t, (n_rect.right - 22, n_rect.y + 6))
-                elif st == "pruned":
-                    pr_t = pygame.font.SysFont("consolas", 9, bold=True).render("CUT", True, (239, 68, 68))
-                    screen.blit(pr_t, (n_rect.right - 24, n_rect.y + 6))
+                p0 = (float(root_rect.centerx), float(root_rect.bottom))
+                p2 = (float(n_rect.centerx), float(n_rect.top))
+                p1 = (float(n_rect.centerx), float((root_rect.bottom + n_rect.top) * 0.5))
 
-                # Vẽ các nút phản đòn tầng 2 (MIN) bên dưới nhánh này
-                children = node.get("children", [])
-                if children:
-                    sub_y = cy + 68
-                    for c_i, ch in enumerate(children[:4]):
-                        c_st = ch.get("status", "eval")
-                        c_col = (239, 68, 68) if c_st == "pruned" else self.MUTED
-                        c_rect = pygame.Rect(cx - 50, sub_y + c_i * 32, 100, 26)
-                        if c_i == 0:
-                            pygame.draw.line(screen, c_col, n_rect.midbottom, c_rect.midtop, 1)
-                        pygame.draw.rect(screen, self.PANEL_2 if c_st != "pruned" else (55, 22, 28), c_rect, border_radius=5)
-                        pygame.draw.rect(screen, c_col, c_rect, 1, border_radius=5)
-                        c_txt = f"{ch.get('san', '')[:6]} {ch.get('score_str', '')}"
-                        screen.blit(pygame.font.SysFont("consolas", 10).render(c_txt, True, c_col if c_st == "pruned" else self.TEXT), (c_rect.x + 5, c_rect.y + 6))
-                        if c_st == "pruned":
-                            pygame.draw.line(screen, (239, 68, 68), (c_rect.x + 3, c_rect.centery), (c_rect.right - 3, c_rect.centery), 1)
+                # Trạng thái hiển thị theo đúng tiến trình duyệt thực tế (không đổi màu đỏ sớm trước khi hạt quét tới!)
+                # node_vis_state: "pending" (chưa duyệt tới) | "scanning" (đang duyệt) | "done" (đã duyệt xong)
+                node_vis_state = "done"
+                visible_d2_count = len(children)
+                active_d2_idx = -1
+                active_d2_col: Optional[tuple[int, int, int]] = None
+                show_slash = False
+                slash_flash = False
+
+                if is_cinematic:
+                    if is_decision or (not flow_active):
+                        # Đã hoàn tất bước (hoặc ở màn hình chốt DECISION): hiển thị đầy đủ trạng thái kết quả
+                        node_vis_state = "done"
+                        visible_d2_count = len(children)
+                        show_slash = st == "pruned"
+                        if is_decision and flow_active and st == "pv" and flow_t < 0.72:
+                            # Một lượt xác nhận xanh duy nhất dọc biến chính PV ở bước DECISION rồi dừng hẳn
+                            u = flow_t / 0.72
+                            if u < 0.28:
+                                pt = self._bezier_point(p0, p1, p2, u / 0.28)
+                                pending_packets.append((pt, (74, 222, 128), 4))
+                            elif u < 0.74 and child_rects:
+                                seg = (u - 0.28) / 0.46
+                                py_dot = float(n_rect.bottom) + (float(child_rects[0].centery) - float(n_rect.bottom)) * min(1.0, seg * 1.4)
+                                active_d2_idx = 0
+                                active_d2_col = (74, 222, 128)
+                                pending_packets.append(((float(cx), py_dot), (74, 222, 128), 4))
+                            else:
+                                back_u = (u - 0.74) / 0.26
+                                pt = self._bezier_point(p0, p1, p2, max(0.0, 1.0 - back_u))
+                                pending_packets.append((pt, (74, 222, 128), 4))
+                    else:
+                        # Đang chạy luồng duyệt của bước tìm kiếm (ID_DEPTH / PV_UPDATE / BETA_CUTOFF):
+                        # Chỉ hé lộ & đổi màu từng nhánh đúng lúc hạt sáng đi qua!
+                        if st == "pv":
+                            pv_end = 0.44
+                            if flow_t < pv_end:
+                                u = flow_t / pv_end
+                                if u < 0.26:
+                                    node_vis_state = "scanning"
+                                    visible_d2_count = 0
+                                    pt = self._bezier_point(p0, p1, p2, u / 0.26)
+                                    pending_packets.append((pt, (74, 222, 128), 4))
+                                elif u < 0.74 and child_rects:
+                                    node_vis_state = "done"
+                                    sub_u = (u - 0.26) / 0.48
+                                    scan_cnt = len(child_rects)
+                                    active_d2_idx = min(scan_cnt - 1, int(sub_u * scan_cnt))
+                                    visible_d2_count = active_d2_idx + 1
+                                    active_d2_col = (74, 222, 128)
+                                    target_r = child_rects[active_d2_idx]
+                                    start_y = float(n_rect.bottom) if active_d2_idx == 0 else float(child_rects[active_d2_idx - 1].centery)
+                                    seg_u = (sub_u * scan_cnt) - active_d2_idx
+                                    py_dot = start_y + (float(target_r.centery) - start_y) * min(1.0, seg_u * 1.35)
+                                    pending_packets.append(((float(cx), py_dot), (74, 222, 128), 4))
+                                else:
+                                    node_vis_state = "done"
+                                    visible_d2_count = len(children)
+                                    back_u = (u - 0.74) / 0.26
+                                    if back_u < 0.40 and child_rects:
+                                        b_seg = back_u / 0.40
+                                        from_y = float(child_rects[-1].centery)
+                                        py_dot = from_y + (float(n_rect.top) - from_y) * b_seg
+                                        pending_packets.append(((float(cx), py_dot), (74, 222, 128), 4))
+                                    else:
+                                        b_seg = (back_u - 0.40) / 0.60 if child_rects else back_u
+                                        pt = self._bezier_point(p0, p1, p2, max(0.0, 1.0 - b_seg))
+                                        pending_packets.append((pt, (74, 222, 128), 4))
+                            else:
+                                node_vis_state = "done"
+                                visible_d2_count = len(children)
+                        else:
+                            # Nhánh phụ (eval hoặc pruned): giữ nguyên trạng thái CHỜ DUYỆT (xám trung tính)
+                            # cho đến đúng lượt hạt sáng đi vào nhánh đó!
+                            r_idx = non_pv_rank.get(idx, 0)
+                            slice_w = 0.54 / float(n_non_pv)
+                            t_start = 0.44 + r_idx * slice_w
+                            t_end = t_start + slice_w
+                            if flow_t < t_start:
+                                node_vis_state = "pending"
+                                visible_d2_count = 0
+                            elif flow_t >= t_end:
+                                node_vis_state = "done"
+                                visible_d2_count = len(children)
+                                show_slash = st == "pruned"
+                            else:
+                                loc = (flow_t - t_start) / max(1e-4, slice_w)
+                                if st == "pruned":
+                                    if loc < 0.30:
+                                        # Chặng 1: Đang dò từ ROOT -> Tầng 1 (màu xanh dò, CHƯA đổi đỏ!)
+                                        node_vis_state = "scanning"
+                                        visible_d2_count = 0
+                                        pt = self._bezier_point(p0, p1, p2, loc / 0.30)
+                                        pending_packets.append((pt, (86, 166, 255), 3))
+                                    elif loc < 0.64 and child_rects:
+                                        # Chặng 2: Đang đi xuống đòn bác bỏ Tầng 2 (hiện ô đòn bác bỏ, phát hiện fail-low)
+                                        node_vis_state = "scanning"
+                                        visible_d2_count = 1
+                                        seg = (loc - 0.30) / 0.34
+                                        py_dot = float(n_rect.bottom) + (float(child_rects[0].centery) - float(n_rect.bottom)) * seg
+                                        active_d2_idx = 0
+                                        active_d2_col = (245, 158, 11)
+                                        pending_packets.append(((float(cx), py_dot), (245, 158, 11), 3))
+                                    else:
+                                        # Chặng 3: ĐÚNG LÚC kích hoạt Beta Cutoff -> nhánh mới đổi ĐỎ, vạch ✕ & lóe +N nh SKIP!
+                                        node_vis_state = "done"
+                                        visible_d2_count = len(children)
+                                        show_slash = True
+                                        slash_flash = True
+                                        if len(child_rects) >= 2:
+                                            active_d2_idx = 1
+                                            active_d2_col = (252, 165, 165)
+                                        seg = (loc - 0.64) / 0.36
+                                        pt = self._bezier_point(p0, p1, p2, max(0.54, 1.0 - seg * 0.46))
+                                        pending_packets.append((pt, (239, 68, 68), 3))
+                                else:
+                                    # Nhánh eval (không bị cắt tỉa): dò xanh dương xuống Tầng 2 rồi quay lên
+                                    if loc < 0.32:
+                                        node_vis_state = "scanning"
+                                        visible_d2_count = 0
+                                        pt = self._bezier_point(p0, p1, p2, loc / 0.32)
+                                        pending_packets.append((pt, (86, 166, 255), 3))
+                                    elif loc < 0.72 and child_rects:
+                                        node_vis_state = "done"
+                                        sub_u = (loc - 0.32) / 0.40
+                                        active_d2_idx = min(len(child_rects) - 1, int(sub_u * len(child_rects)))
+                                        visible_d2_count = active_d2_idx + 1
+                                        active_d2_col = (86, 166, 255)
+                                        py_dot = float(child_rects[active_d2_idx].centery)
+                                        pending_packets.append(((float(cx), py_dot), (86, 166, 255), 3))
+                                    else:
+                                        node_vis_state = "done"
+                                        visible_d2_count = len(children)
+                                        seg = (loc - 0.72) / 0.28
+                                        pt = self._bezier_point(p0, p1, p2, max(0.0, 1.0 - seg))
+                                        pending_packets.append((pt, (86, 166, 255), 3))
+
+                # Chọn màu sắc thẻ & đường nối đúng theo node_vis_state
+                if node_vis_state == "pending":
+                    n_col = self.BORDER_STRONG
+                    edge_w = 1
+                    card_bg = self.PANEL_2
+                    txt_col = self.MUTED
+                elif node_vis_state == "scanning":
+                    n_col = (74, 222, 128) if st == "pv" else (86, 166, 255)
+                    edge_w = 2
+                    card_bg = self.SELECTED_BG
+                    txt_col = n_col
+                else:
+                    n_col = final_col
+                    edge_w = 3 if st == "pv" else 1
+                    card_bg = self.SELECTED_BG if st == "pv" else self.SURFACE
+                    txt_col = n_col
+
+                # Đường cong Bézier mượt từ Root -> Node tầng 1
+                self._draw_bezier_curve(screen, pygame, p0, p1, p2, n_col, width=edge_w)
+
+                if show_slash:
+                    mid_pt = self._bezier_point(p0, p1, p2, 0.54)
+                    mx_c, my_c = int(mid_pt[0]), int(mid_pt[1])
+                    s_len = 8 if slash_flash else 6
+                    pygame.draw.line(screen, (252, 165, 165), (mx_c - s_len, my_c - s_len), (mx_c + s_len, my_c + s_len), 2)
+                    pygame.draw.line(screen, (239, 68, 68), (mx_c + s_len, my_c - s_len), (mx_c - s_len, my_c + s_len), 2)
+
+                pygame.draw.rect(screen, card_bg, n_rect, border_radius=7)
+                pygame.draw.rect(screen, n_col, n_rect, 2 if (st == "pv" and node_vis_state != "pending") or node_vis_state == "scanning" else 1, border_radius=7)
+                screen.blit(mono.render(str(node.get("san", ""))[:8], True, txt_col), (n_rect.x + 8, n_rect.y + 5))
+
+                if node_vis_state == "pending":
+                    screen.blit(c_mono10.render("Chờ duyệt...", True, self.MUTED), (n_rect.x + 8, n_rect.y + 26))
+                elif node_vis_state == "scanning":
+                    screen.blit(c_mono10.render("Đang dò...", True, txt_col), (n_rect.x + 8, n_rect.y + 26))
+                else:
+                    sc_str = str(node.get("score_str", ""))
+                    sc_col = self.MUTED if (sc_str.startswith("<=") or sc_str.startswith(">=")) else self.TEXT
+                    screen.blit(c_mono11.render(sc_str[:12], True, sc_col), (n_rect.x + 8, n_rect.y + 25))
+                    if st == "pv":
+                        pv_t = c_mono10b.render("PV", True, (74, 222, 128))
+                        screen.blit(pv_t, (n_rect.right - 22, n_rect.y + 6))
+                    elif st == "pruned":
+                        pr_t = c_mono9b.render("CUT", True, (239, 68, 68))
+                        screen.blit(pr_t, (n_rect.right - 24, n_rect.y + 6))
+
+                # Vẽ các nút phản đòn tầng 2 (MIN) — chỉ hiện các ô đã được hạt sáng mở rộng tới!
+                for c_i, (ch, c_rect) in enumerate(zip(children[:visible_d2_count], child_rects[:visible_d2_count])):
+                    c_st = ch.get("status", "eval")
+                    is_d2_lit = (c_i == active_d2_idx and active_d2_col is not None)
+                    # Khi đang dò đòn bác bỏ (node_vis_state == "scanning"), tô vàng/cam dò thay vì đỏ sớm
+                    is_pruned_style = (c_st == "pruned") and (node_vis_state == "done")
+                    c_col = active_d2_col if is_d2_lit else ((239, 68, 68) if is_pruned_style else self.MUTED)
+                    if c_i == 0:
+                        pygame.draw.line(screen, c_col, n_rect.midbottom, c_rect.midtop, 2 if is_d2_lit else 1)
+                    else:
+                        pygame.draw.line(screen, c_col if is_d2_lit else self.BORDER, child_rects[c_i - 1].midbottom, c_rect.midtop, 1)
+                    if is_d2_lit and is_pruned_style:
+                        bg_d2 = (78, 26, 34)
+                    elif is_d2_lit:
+                        bg_d2 = self.SELECTED_BG
+                    elif is_pruned_style:
+                        bg_d2 = (55, 22, 28)
+                    else:
+                        bg_d2 = self.PANEL_2
+                    pygame.draw.rect(screen, bg_d2, c_rect, border_radius=5)
+                    pygame.draw.rect(screen, c_col, c_rect, 2 if is_d2_lit else 1, border_radius=5)
+                    c_txt = f"{ch.get('san', '')[:6]} {ch.get('score_str', '')}"
+                    c_txt_col = (252, 165, 165) if is_pruned_style else (active_d2_col if is_d2_lit else self.TEXT)
+                    screen.blit(c_mono10.render(c_txt, True, c_txt_col), (c_rect.x + 5, c_rect.y + 6))
+
+            # Vẽ hạt sáng lên lớp trên cùng để luôn nhìn thấy rõ khi đi xuyên qua nút Tầng 1 & Tầng 2
+            for pt_pos, pt_col, pt_r in pending_packets:
+                self._draw_glow_dot(screen, pygame, pt_pos, pt_col, radius=pt_r)
 
         # 3. Lịch sử Iterative Deepening (d = 1 -> 2 -> 3) và chuỗi PV hiện tại
         id_box = pygame.Rect(x0, y0 + 458, panel.width - 36, 122)
@@ -6968,14 +7584,23 @@ class ChessPygameApp:
         iy = id_box.y + 34
         for h_item in id_hist[-3:]:
             h_str = (
-                f"Depth d={h_item['depth']}  |  Best: {h_item['best_san']:<6}  |  Eval: {h_item['score_str']:<6}  |  "
-                f"Nodes: {h_item['nodes']:<5}  |  Cutoffs: {h_item['cutoffs']:<4}  |  PV: {' '.join(h_item.get('pv_sans', []))}"
+                f"d={h_item['depth']} | Best: {h_item['best_san']:<5} | Eval: {h_item['score_str']:<6} | "
+                f"N={h_item['nodes']:<5} | Cut={h_item['cutoffs']:<4} | PV: {' '.join(h_item.get('pv_sans', []))}"
             )
-            screen.blit(mono.render(h_str[:88], True, self.TEXT), (id_box.x + 12, iy))
+            screen.blit(c_mono11.render(h_str[:112], True, self.TEXT), (id_box.x + 12, iy))
             iy += 26
 
     def _draw_thinking_neural(
-        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+        self,
+        screen: Any,
+        pygame: Any,
+        panel: Any,
+        step: Any,
+        font: Any,
+        sec_font: Any,
+        small: Any,
+        mono: Any,
+        anim_ctx: dict[str, Any],
     ) -> None:
         x0, y0 = panel.x + 18, panel.y + 16
         payload = step.payload
@@ -6986,10 +7611,19 @@ class ChessPygameApp:
         entropy = float(payload.get("entropy", 0.0))
         legal_cnt = int(payload.get("legal_count", 0))
         ckpt_ok = bool(payload.get("checkpoint_loaded", False))
+        elapsed = float(anim_ctx["elapsed"])
+        lerp_alpha = float(anim_ctx["lerp_alpha"])
+        is_cinematic = bool(anim_ctx["is_cinematic"])
+
+        c_mono10 = self._get_font(pygame, "consolas", 10)
+        big_f = self._get_font(pygame, "consolas", 22, bold=True)
+        meta_mono = self._get_font(pygame, "consolas", 11, bold=True)
 
         screen.blit(font.render("LEVEL 5 · DUAL-HEAD RESNET (SUY LUẬN TRỰC GIÁC 1 LƯỢT FORWARD)", True, self.ACCENT), (x0, y0))
 
-        # 1. Pipeline 3 bước của mạng nơ-ron
+        # 1. Pipeline 3 bước của mạng nơ-ron (luồng Forward Pass chạy 1 lần đúng pha hiện tại rồi dừng hẳn)
+        flow_t = float(anim_ctx.get("flow_t", 1.0))
+        flow_active = bool(anim_ctx.get("flow_active", False))
         stages = [
             (1, "1. Input Tensor", "18 × 8 × 8 planes"),
             (2, "2. Policy Head", f"Masked Softmax ({legal_cnt} nước)"),
@@ -7005,9 +7639,14 @@ class ChessPygameApp:
             screen.blit(sec_font.render(s_title, True, self.GREEN if is_cur else self.TEXT), (sr.x + 12, sr.y + 8))
             screen.blit(small.render(s_sub, True, self.MUTED), (sr.x + 12, sr.y + 30))
             if idx < 2:
-                ax = sr.right + 3
+                ax = sr.right + 2
                 ay = sr.centery
-                pygame.draw.line(screen, self.ACCENT if stage > s_num else self.BORDER, (ax, ay), (ax + 12, ay), 2)
+                conn_col = self.ACCENT if stage > s_num else self.BORDER
+                pygame.draw.line(screen, conn_col, (ax, ay), (ax + 14, ay), 2)
+                # Chế độ Nâng cao: sóng Forward Pass chạy 1 LẦN đúng vào cầu nối dẫn tới pha hiện tại (stage == s_num + 1)
+                if is_cinematic and flow_active and stage == s_num + 1 and flow_t < 0.36:
+                    wave_t = flow_t / 0.36
+                    self._draw_glow_dot(screen, pygame, (ax + 14 * wave_t, ay), self.GREEN, radius=3)
 
         # 2. Trái dưới: Biểu đồ phân phối xác suất Policy Head (Top 8 nước đi)
         pol_box = pygame.Rect(x0, y0 + 100, 476, 480)
@@ -7024,14 +7663,22 @@ class ChessPygameApp:
             pygame.draw.rect(screen, self.SELECTED_BG if (is_top and stage >= 2) else self.SURFACE, row_r, border_radius=6)
             pygame.draw.rect(screen, self.GREEN if (is_top and stage >= 2) else self.BORDER, row_r, 1, border_radius=6)
             screen.blit(mono.render(f"#{idx + 1} {mv_item['san']:<7}", True, self.GREEN if is_top else self.TEXT), (row_r.x + 10, row_r.y + 6))
-            screen.blit(pygame.font.SysFont("consolas", 10).render(mv_item["uci"], True, self.MUTED), (row_r.x + 10, row_r.y + 25))
+            screen.blit(c_mono10.render(mv_item["uci"], True, self.MUTED), (row_r.x + 10, row_r.y + 25))
 
             bar_x = row_r.x + 110
             bar_w = 264
             pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, row_r.y + 15, bar_w, 16), border_radius=5)
-            if stage >= 2:
-                fw = max(4, int(bar_w * (p_val / max(1e-6, max_p))))
+            target_r = (p_val / max(1e-6, max_p)) if stage >= 2 else 0.0
+            if is_cinematic and stage == 2 and flow_active:
+                # Thác nước lệch nhịp 1 lần ngay ở pha Policy Head
+                stagger = self._ease_out_cubic((flow_t - 0.18 - idx * 0.05) / 0.30)
+                target_r *= stagger
+            sm_r = self._lerp_bar(f"nn_pol_{idx}", target_r, lerp_alpha)
+            if stage >= 2 and sm_r > 0.005:
+                fw = max(4, int(bar_w * sm_r))
                 pygame.draw.rect(screen, self.GREEN if is_top else self.ACCENT, pygame.Rect(bar_x, row_r.y + 15, fw, 16), border_radius=5)
+                if is_cinematic and is_top and stage == 2 and flow_active:
+                    self._draw_glow_dot(screen, pygame, (bar_x + fw, row_r.y + 23), self.GREEN, radius=4)
                 pct_s = mono.render(f"{p_val * 100:5.1f}%", True, self.GREEN if is_top else self.TEXT)
                 screen.blit(pct_s, (row_r.right - pct_s.get_width() - 10, row_r.y + 15))
             py += 52
@@ -7045,12 +7692,16 @@ class ChessPygameApp:
         gauge_c = (val_box.centerx, val_box.y + 124)
         pygame.draw.circle(screen, self.CLOCK_BG, gauge_c, 64)
         pygame.draw.circle(screen, self.BORDER_STRONG, gauge_c, 64, 8)
-        if stage >= 3:
-            arc_deg = int(360 * max(0.0, min(1.0, win_p / 100.0)))
+        target_wp = win_p if stage >= 3 else 0.0
+        self._thinking_lerp_gauge += (target_wp - self._thinking_lerp_gauge) * lerp_alpha
+        if abs(target_wp - self._thinking_lerp_gauge) < 0.05:
+            self._thinking_lerp_gauge = target_wp
+        if stage >= 3 and self._thinking_lerp_gauge > 0.5:
+            arc_deg = int(360 * max(0.0, min(1.0, self._thinking_lerp_gauge / 100.0)))
             g_rect = pygame.Rect(gauge_c[0] - 58, gauge_c[1] - 58, 116, 116)
+            arc_col = self.GREEN if val_v >= 0 else (248, 113, 113)
             for ang in range(-90, -90 + arc_deg, 8):
-                pygame.draw.arc(screen, self.GREEN if val_v >= 0 else (248, 113, 113), g_rect, ang * 3.14159 / 180, (ang + 8) * 3.14159 / 180, 8)
-        big_f = pygame.font.SysFont("consolas", 22, bold=True)
+                pygame.draw.arc(screen, arc_col, g_rect, ang * 3.14159 / 180, (ang + 8) * 3.14159 / 180, 8)
         v_s = big_f.render(f"{val_v:+.2f}" if stage >= 3 else "...", True, self.TEXT)
         screen.blit(v_s, v_s.get_rect(center=(gauge_c[0], gauge_c[1] - 6)))
         w_s = small.render(f"Win Trắng: {win_p:.1f}%", True, self.ACCENT)
@@ -7059,7 +7710,7 @@ class ChessPygameApp:
         # Các thẻ thông số mô hình ResNet
         meta_rows = [
             ("Trạng thái trọng số", "best_model.pt" if ckpt_ok else "Untrained Fallback"),
-            ("Policy Entropy", f"{entropy:.2f} bits (càng nhỏ càng tự tin)"),
+            ("Policy Entropy", f"{entropy:.2f} bits (thấp = tự tin)"),
             ("Số bước nhìn xa", "0-ply (100% trực giác mạng)"),
             ("Tổng hành động", f"{legal_cnt} hợp lệ / 4096 masked"),
         ]
@@ -7069,11 +7720,20 @@ class ChessPygameApp:
             pygame.draw.rect(screen, self.SURFACE, mr, border_radius=7)
             pygame.draw.rect(screen, self.BORDER, mr, 1, border_radius=7)
             screen.blit(small.render(m_k, True, self.MUTED), (mr.x + 10, mr.y + 6))
-            screen.blit(mono.render(m_v[:28], True, self.TEXT), (mr.x + 10, mr.y + 26))
+            screen.blit(meta_mono.render(m_v[:34], True, self.TEXT), (mr.x + 10, mr.y + 28))
             my += 62
 
     def _draw_thinking_mcts(
-        self, screen: Any, pygame: Any, panel: Any, step: Any, font: Any, sec_font: Any, small: Any, mono: Any
+        self,
+        screen: Any,
+        pygame: Any,
+        panel: Any,
+        step: Any,
+        font: Any,
+        sec_font: Any,
+        small: Any,
+        mono: Any,
+        anim_ctx: dict[str, Any],
     ) -> None:
         x0, y0 = panel.x + 18, panel.y + 16
         payload = step.payload
@@ -7084,12 +7744,25 @@ class ChessPygameApp:
         leaf_val = float(payload.get("leaf_value", 0.0))
         root_children = payload.get("root_children", [])
         tree_snap = payload.get("tree_snapshot", [])
+        elapsed = float(anim_ctx["elapsed"])
+        lerp_alpha = float(anim_ctx["lerp_alpha"])
+        is_cinematic = bool(anim_ctx["is_cinematic"])
 
-        hdr_title = (
-            f"GUIDED MCTS PUCT + RESNET ({self.analysis_agent_id.upper()}) · SIM {sim_idx}/{total_sims}"
-            if is_puct
-            else f"VANILLA MCTS (PURE UCT + ROLLOUT) · SIM {sim_idx}/{total_sims}"
-        )
+        c_mono9 = self._get_font(pygame, "consolas", 9)
+        c_mono10 = self._get_font(pygame, "consolas", 10)
+        c_mono11 = self._get_font(pygame, "consolas", 11)
+        is_decision = step.phase == "DECISION"
+
+        side_label = str(payload.get("side_label", "bên đi"))
+        champ_ver = payload.get("champion_version")
+        if is_puct:
+            if self.analysis_agent_id == "level8":
+                ver_tag = f" · Champion v{champ_ver}" if champ_ver is not None else ""
+                hdr_title = f"ALPHAZERO SELF-PLAY PUCT (L8{ver_tag}) · SIM {sim_idx}/{total_sims}"
+            else:
+                hdr_title = f"GUIDED MCTS PUCT + RESNET (L7) · SIM {sim_idx}/{total_sims}"
+        else:
+            hdr_title = f"VANILLA MCTS (PURE UCT + ROLLOUT) · SIM {sim_idx}/{total_sims}"
         screen.blit(font.render(hdr_title, True, self.ACCENT), (x0, y0))
 
         # 1. Thanh 4 pha chu trình MCTS
@@ -7102,10 +7775,11 @@ class ChessPygameApp:
         pw = 184
         for idx, (p_key, p_lbl, p_sub) in enumerate(mcts_phases):
             pr = pygame.Rect(x0 + idx * (pw + 8), y0 + 26, pw, 44)
-            is_act = step.phase == p_key or (step.phase == "DECISION" and p_key == "BACKPROP")
+            is_act = step.phase == p_key or (is_decision and p_key == "BACKPROP")
+            ph_col = self.GREEN if (is_decision and is_act) else self.ORANGE
             pygame.draw.rect(screen, self.SELECTED_BG if is_act else self.CARD_DARK, pr, border_radius=7)
-            pygame.draw.rect(screen, self.ORANGE if is_act else self.BORDER, pr, 2 if is_act else 1, border_radius=7)
-            screen.blit(sec_font.render(p_lbl, True, self.ORANGE if is_act else self.TEXT), (pr.x + 10, pr.y + 4))
+            pygame.draw.rect(screen, ph_col if is_act else self.BORDER, pr, 2 if is_act else 1, border_radius=7)
+            screen.blit(sec_font.render(p_lbl, True, ph_col if is_act else self.TEXT), (pr.x + 10, pr.y + 4))
             screen.blit(small.render(p_sub, True, self.MUTED), (pr.x + 10, pr.y + 22))
 
         # 2. Cây tìm kiếm MCTS trực tiếp (Root -> Top 5 con -> Top 2 cháu)
@@ -7113,13 +7787,41 @@ class ChessPygameApp:
         pygame.draw.rect(screen, self.CARD_DARK, tree_box, border_radius=9)
         pygame.draw.rect(screen, self.BORDER, tree_box, 1, border_radius=9)
 
-        path_txt = " -> ".join(active_path) if active_path else "Khởi tạo gốc"
+        path_txt = " -> ".join(active_path[:3]) if active_path else "Khởi tạo gốc"
         screen.blit(
-            small.render(f"Đường mô phỏng hiện tại:  Root -> {path_txt}   |   Leaf V = {leaf_val:+.2f}", True, self.ORANGE),
+            small.render(
+                f"Đường mô phỏng: Root -> {path_txt}  |  Leaf V = {self._fmt_q(leaf_val)}  |  Q theo bên {side_label}",
+                True,
+                self.GREEN if is_decision else self.ORANGE,
+            ),
             (tree_box.x + 12, tree_box.y + 7),
         )
 
+        # Chú thích màu sắc ngắn gọn ngay góc phải khung cây MCTS (đồng nhất với bảng màu L3)
+        leg_font = self._get_font(pygame, "segoeui", 11)
+        mcts_legend = [
+            ("Dẫn đầu/Chốt", self.GREEN),
+            ("Đang dò", self.ORANGE),
+            ("Đã thăm (N>0)", self.ACCENT),
+        ]
+        lx = tree_box.right - 12
+        for l_txt, l_col in reversed(mcts_legend):
+            l_surf = leg_font.render(l_txt, True, self.MUTED)
+            lx -= l_surf.get_width()
+            screen.blit(l_surf, (lx, tree_box.y + 7))
+            lx -= 12
+            pygame.draw.circle(screen, l_col, (lx + 4, tree_box.y + 14), 4)
+            lx -= 12
+
         root_r = pygame.Rect(tree_box.centerx - 68, tree_box.y + 30, 136, 30)
+        flow_t = float(anim_ctx.get("flow_t", 1.0))
+        flow_active = bool(anim_ctx.get("flow_active", False))
+        bp_col = self.GREEN if (is_decision or leaf_val >= 0) else (239, 68, 68)
+        # Chế độ Nâng cao: nút ROOT phát vòng sáng 1 LẦN duy nhất khi hạt Backprop trở về gốc rồi tắt hẳn
+        if is_cinematic and sim_idx > 0 and flow_active and (not is_decision) and flow_t >= 0.88:
+            grow = int(((flow_t - 0.88) / 0.12) * 6)
+            pygame.draw.rect(screen, bp_col, root_r.inflate(grow * 2, grow), 1, border_radius=9)
+
         pygame.draw.rect(screen, self.SELECTED_BG, root_r, border_radius=7)
         pygame.draw.rect(screen, self.ACCENT, root_r, 2, border_radius=7)
         rt = mono.render(f"ROOT (N={sim_idx})", True, self.TEXT)
@@ -7128,37 +7830,133 @@ class ChessPygameApp:
         if tree_snap:
             n_c = len(tree_snap)
             slot_w = (tree_box.width - 24) // max(1, n_c)
+            has_explicit_active = any(n.get("is_active") for n in tree_snap)
+            pending_packets: list[tuple[tuple[float, float], tuple[int, int, int], int]] = []
+
             for idx, node in enumerate(tree_snap):
                 cx = tree_box.x + 12 + idx * slot_w + slot_w // 2
                 cy = tree_box.y + 92
                 is_lead = idx == 0 and node.get("visits", 0) > 0
                 is_act = bool(node.get("is_active", False))
-                n_col = self.ORANGE if is_act else (self.GREEN if is_lead else self.ACCENT)
+                has_visits = int(node.get("visits", 0)) > 0
+                # Ở bước chốt DECISION, nhánh thắng cuộc tô XANH LÁ; nút chưa thăm (N=0) giữ màu xám trung tính
+                if is_decision and (is_act or is_lead):
+                    n_col = self.GREEN
+                elif is_act:
+                    n_col = self.ORANGE
+                elif is_lead:
+                    n_col = self.GREEN
+                elif has_visits:
+                    n_col = self.ACCENT
+                else:
+                    n_col = self.BORDER_STRONG
                 nr = pygame.Rect(cx - 64, cy, 128, 58)
-                pygame.draw.line(screen, n_col, root_r.midbottom, nr.midtop, 3 if (is_act or is_lead) else 1)
+                g_children = node.get("children", [])[:2]
+                g_rects = [pygame.Rect(cx - 62, cy + 72 + g_i * 34, 124, 28) for g_i in range(len(g_children))]
+
+                target_vs = min(1.0, float(node.get("visit_share", 0.0)))
+                sm_vs = self._lerp_bar(f"mcts_node_{node['san']}", target_vs, lerp_alpha)
+
+                # Đường cong Bézier mượt từ ROOT -> nhánh con; chế độ Nâng cao tự phình độ dày theo Visit Share
+                p0 = (float(root_r.centerx), float(root_r.bottom))
+                p2 = (float(nr.centerx), float(nr.top))
+                p1 = (float(nr.centerx), float((root_r.bottom + nr.top) * 0.5))
+                if is_cinematic:
+                    edge_w = max(1, min(4, int(1 + sm_vs * 4.5)))
+                    if is_act:
+                        edge_w = max(2, edge_w)
+                else:
+                    edge_w = 3 if (is_act or is_lead) else 1
+                self._draw_bezier_curve(screen, pygame, p0, p1, p2, n_col, width=edge_w)
+
+                # Chế độ Nâng cao: luồng 1 LẦN xuyên 2 tầng ROOT -> Tầng 1 -> Nút cháu Tầng 2 -> Backprop lên ROOT rồi dừng hẳn
+                active_g_idx = -1
+                active_g_col: Optional[tuple[int, int, int]] = None
+                is_flow_branch = is_act or (is_lead and not has_explicit_active)
+                if is_cinematic and sim_idx > 0 and flow_active and is_flow_branch:
+                    # Xác định nút cháu mục tiêu khớp active_path[1] (hoặc nút cháu đầu tiên)
+                    target_g = 0
+                    if len(active_path) >= 2 and g_children:
+                        for gi, gn in enumerate(g_children):
+                            if gn.get("san") == active_path[1]:
+                                target_g = gi
+                                break
+                    run_limit = 0.76 if is_decision else 0.94
+                    if flow_t < run_limit:
+                        u = flow_t / run_limit
+                        down_col = self.GREEN if is_decision else self.ORANGE
+                        if g_rects:
+                            t_gr = g_rects[target_g]
+                            if u < 0.25:
+                                # 1. Selection: ROOT -> Nhánh con Tầng 1
+                                pt = self._bezier_point(p0, p1, p2, u / 0.25)
+                                pending_packets.append((pt, down_col, 4))
+                            elif u < 0.46:
+                                # 2. Selection / Expansion: Xuyên từ Tầng 1 xuống nút cháu Tầng 2
+                                seg = (u - 0.25) / 0.21
+                                py_dot = float(nr.bottom) + (float(t_gr.centery) - float(nr.bottom)) * seg
+                                active_g_idx = target_g
+                                active_g_col = down_col
+                                pending_packets.append(((float(cx), py_dot), down_col, 4))
+                            elif u < 0.56:
+                                # 3. Evaluation tại lá Tầng 2 (đổi màu theo Leaf V)
+                                active_g_idx = target_g
+                                active_g_col = bp_col
+                                pending_packets.append(((float(cx), float(t_gr.centery)), bp_col, 5))
+                            elif u < 0.76:
+                                # 4. Backprop: Tầng 2 -> Tầng 1
+                                seg = (u - 0.56) / 0.20
+                                py_dot = float(t_gr.centery) + (float(nr.top) - float(t_gr.centery)) * seg
+                                active_g_idx = target_g
+                                active_g_col = bp_col
+                                pending_packets.append(((float(cx), py_dot), bp_col, 4))
+                            else:
+                                # 5. Backprop: Tầng 1 -> ROOT
+                                seg = (u - 0.76) / 0.24
+                                pt = self._bezier_point(p0, p1, p2, max(0.0, 1.0 - seg))
+                                pending_packets.append((pt, bp_col, 4))
+                        else:
+                            # Nhánh chưa có nút cháu: chạy 1 lượt xuống Tầng 1 rồi bật về ROOT
+                            if u < 0.50:
+                                pt = self._bezier_point(p0, p1, p2, u / 0.50)
+                                pending_packets.append((pt, down_col, 4))
+                            else:
+                                pt = self._bezier_point(p0, p1, p2, max(0.0, 1.0 - (u - 0.50) / 0.50))
+                                pending_packets.append((pt, bp_col, 4))
+
                 pygame.draw.rect(screen, self.SELECTED_BG if (is_act or is_lead) else self.SURFACE, nr, border_radius=7)
                 pygame.draw.rect(screen, n_col, nr, 2 if (is_act or is_lead) else 1, border_radius=7)
 
                 screen.blit(mono.render(f"{node['san']:<6} N={node['visits']}", True, n_col), (nr.x + 8, nr.y + 6))
-                q_str = f"Q={node['q_value']:+.2f}"
+                q_str = f"Q={self._fmt_q(node['q_value'])}"
                 p_str = f"P={node['prior'] * 100:.0f}%" if is_puct else f"U={min(9.9, node['u_score']):.2f}"
-                screen.blit(pygame.font.SysFont("consolas", 10).render(f"{q_str} · {p_str}", True, self.TEXT), (nr.x + 8, nr.y + 25))
-                # Thanh tỷ lệ lượt thăm nhỏ ngay trong thẻ nút
+                screen.blit(c_mono10.render(f"{q_str} · {p_str}", True, self.TEXT), (nr.x + 8, nr.y + 25))
+                # Thanh tỷ lệ lượt thăm nội suy mượt ngay trong thẻ nút
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(nr.x + 8, nr.y + 44, 112, 6), border_radius=3)
-                vw = int(112 * min(1.0, float(node.get("visit_share", 0.0))))
+                vw = int(112 * sm_vs)
                 if vw > 0:
                     pygame.draw.rect(screen, n_col, pygame.Rect(nr.x + 8, nr.y + 44, vw, 6), border_radius=3)
 
-                # Các nhánh cháu (Tầng 2)
-                g_children = node.get("children", [])
-                for g_i, g_n in enumerate(g_children[:2]):
-                    gr = pygame.Rect(cx - 62, cy + 72 + g_i * 34, 124, 28)
+                # Các nhánh cháu (Tầng 2) — sáng viền khi luồng Selection/Backprop đi qua
+                for g_i, (g_n, gr) in enumerate(zip(g_children, g_rects)):
+                    is_g_lit = (g_i == active_g_idx and active_g_col is not None)
+                    g_col = active_g_col if is_g_lit else self.BORDER
                     if g_i == 0:
-                        pygame.draw.line(screen, self.BORDER_STRONG, nr.midbottom, gr.midtop, 1)
-                    pygame.draw.rect(screen, self.PANEL_2, gr, border_radius=5)
-                    pygame.draw.rect(screen, self.BORDER, gr, 1, border_radius=5)
-                    gt = f"{g_n['san']:<5} N={g_n['visits']} Q={g_n['q_value']:+.2f}"
-                    screen.blit(pygame.font.SysFont("consolas", 10).render(gt[:19], True, self.MUTED), (gr.x + 6, gr.y + 7))
+                        pygame.draw.line(screen, active_g_col if is_g_lit else self.BORDER_STRONG, nr.midbottom, gr.midtop, 2 if is_g_lit else 1)
+                    else:
+                        pygame.draw.line(screen, active_g_col if is_g_lit else self.BORDER, g_rects[g_i - 1].midbottom, gr.midtop, 2 if is_g_lit else 1)
+                    pygame.draw.rect(screen, self.SELECTED_BG if is_g_lit else self.PANEL_2, gr, border_radius=5)
+                    pygame.draw.rect(screen, g_col, gr, 2 if is_g_lit else 1, border_radius=5)
+                    gt = f"{g_n['san']:<5} N={g_n['visits']} Q={self._fmt_q(g_n['q_value'])}"
+                    if len(gt) <= 19:
+                        screen.blit(c_mono10.render(gt, True, active_g_col if is_g_lit else self.MUTED), (gr.x + 6, gr.y + 7))
+                    else:
+                        gt_s = f"{g_n['san']} N={g_n['visits']} {self._fmt_q(g_n['q_value'])}"
+                        screen.blit(c_mono9.render(gt_s[:22], True, active_g_col if is_g_lit else self.MUTED), (gr.x + 5, gr.y + 8))
+
+            # Vẽ hạt sáng lên lớp trên cùng để nhìn rõ hành trình xuyên Tầng 1 <-> Tầng 2
+            for pt_pos, pt_col, pt_r in pending_packets:
+                self._draw_glow_dot(screen, pygame, pt_pos, pt_col, radius=pt_r)
 
         # 3. Biểu đồ đối chiếu Prior P(s,a) vs Visit Posterior N/ΣN (L7/L8) hoặc Visit Share & Q (L4)
         cmp_box = pygame.Rect(x0, y0 + 340, panel.width - 36, 240)
@@ -7187,25 +7985,27 @@ class ChessPygameApp:
                 (cmp_box.x + 14, cy + 5),
             )
             bar_x = cmp_box.x + 115
-            bar_w = 430
+            bar_w = 395
+            sm_vs_row = self._lerp_bar(f"mcts_vs_{row['san']}", min(1.0, float(row.get("visit_share", 0.0))), lerp_alpha)
             if is_puct:
+                sm_pr_row = self._lerp_bar(f"mcts_pr_{row['san']}", min(1.0, float(row.get("prior", 0.0))), lerp_alpha)
                 # Thanh trên: Prior P(s, a) màu xanh dương
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 2, bar_w, 10), border_radius=4)
-                pw_bar = max(2, int(bar_w * min(1.0, float(row.get("prior", 0.0)))))
+                pw_bar = max(2, int(bar_w * sm_pr_row))
                 pygame.draw.rect(screen, self.ACCENT, pygame.Rect(bar_x, cy + 2, pw_bar, 10), border_radius=4)
                 # Thanh dưới: Visit Share N/ΣN màu xanh lá
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 15, bar_w, 10), border_radius=4)
-                vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
+                vw_bar = int(bar_w * sm_vs_row)
                 if vw_bar > 0:
                     pygame.draw.rect(screen, self.GREEN, pygame.Rect(bar_x, cy + 15, vw_bar, 10), border_radius=4)
-                stat_txt = f"P:{row['prior'] * 100:4.0f}% | N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f}"
+                stat_txt = f"P:{row['prior'] * 100:2.0f}% | N={row['visits']:<3} ({row['visit_share'] * 100:.0f}%) | Q:{self._fmt_q(row['q_value'])}"
             else:
                 pygame.draw.rect(screen, self.CLOCK_BG, pygame.Rect(bar_x, cy + 6, bar_w, 14), border_radius=5)
-                vw_bar = int(bar_w * min(1.0, float(row.get("visit_share", 0.0))))
+                vw_bar = int(bar_w * sm_vs_row)
                 if vw_bar > 0:
                     pygame.draw.rect(screen, self.GREEN if is_top else self.ACCENT, pygame.Rect(bar_x, cy + 6, vw_bar, 14), border_radius=5)
-                stat_txt = f"N:{row['visits']:<2} ({row['visit_share'] * 100:4.0f}%) | Q:{row['q_value']:+.2f} | U:{min(9.9, row['u_score']):.2f}"
-            screen.blit(pygame.font.SysFont("consolas", 11).render(stat_txt, True, self.TEXT), (bar_x + bar_w + 12, cy + 6))
+                stat_txt = f"N={row['visits']:<3} ({row['visit_share'] * 100:.0f}%) | Q:{self._fmt_q(row['q_value'])} | U:{min(9.9, row['u_score']):.2f}"
+            screen.blit(c_mono11.render(stat_txt, True, self.TEXT), (bar_x + bar_w + 12, cy + 6))
             cy += 32
 
 

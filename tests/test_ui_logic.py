@@ -422,3 +422,96 @@ def test_five_critical_analysis_fixes() -> None:
     finally:
         app.executor.shutdown(wait=False, cancel_futures=True)
         app.analysis_executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_thinking_animation_modes_in_settings() -> None:
+    import pygame
+    from chess_ai.ui.reasoning_tracer import generate_reasoning_trace
+
+    app = ChessPygameApp(agent_id="level2", mode="human_vs_ai")
+    try:
+        # 1. Mặc định là chế độ Cơ bản ("standard") tối ưu cho máy yếu
+        assert app.thinking_anim_mode == "standard"
+
+        pygame.init()
+        surface = pygame.Surface(app.WINDOW_SIZE)
+
+        # 2. Mở Cài đặt -> chọn tab "Mô phỏng AI" (modal tại mx=300, my=85)
+        app.settings_open = True
+        app._handle_settings_click(300 + 540, 85 + 70, pygame)
+        assert app.settings_tab == "simulation"
+        app._draw(surface, pygame)
+
+        # 3. Click chọn thẻ "Nâng cao" (ly: 294..442)
+        app._handle_settings_click(300 + 200, 85 + 340, pygame)
+        assert app.thinking_anim_mode == "cinematic"
+
+        # 4. Click chọn lại thẻ "Cơ bản" (ly: 132..280)
+        app._handle_settings_click(300 + 200, 85 + 180, pygame)
+        assert app.thinking_anim_mode == "standard"
+
+        # 5. Chọn Nâng cao rồi bấm nút "Mặc định" (lx: 24..164, ly: 524..560) -> khôi phục "standard"
+        app._handle_settings_click(300 + 200, 85 + 340, pygame)
+        assert app.thinking_anim_mode == "cinematic"
+        app._handle_settings_click(300 + 80, 85 + 540, pygame)
+        assert app.thinking_anim_mode == "standard"
+        app.settings_open = False
+
+        # 6. Render cả 2 chế độ (standard & cinematic) trên các họ thuật toán chính không lỗi
+        app.active_tab = "analysis"
+        app.analysis_submode = "thinking"
+        fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        for aid in ("level1", "level2", "level3", "level5", "level8"):
+            tr = generate_reasoning_trace(fen=fen, agent_id=aid, agent=app._get_analysis_agent(aid))
+            app.analysis_agent_id = aid
+            app.thinking_trace = tr
+            app.thinking_step_idx = len(tr.steps) - 1
+            for mode in ("standard", "cinematic"):
+                app.thinking_anim_mode = mode
+                app._draw(surface, pygame)
+    finally:
+        app.executor.shutdown(wait=False, cancel_futures=True)
+        app.analysis_executor.shutdown(wait=False, cancel_futures=True)
+
+
+def test_reasoning_trace_algorithmic_fidelity_and_signs() -> None:
+    from chess_ai.agents.registry import create_agent
+    from chess_ai.core.chess_env import ChessEnv
+    from chess_ai.ui.reasoning_tracer import run_agent_analysis_with_trace
+
+    black_winning_fen = "r3k2r/ppp2ppp/2n5/3q4/3P4/8/PPP2PPP/RNB2RK1 b kq - 0 12"
+
+    # 1. Đối chiếu Single-Source-of-Truth: nước đi & eval của trace khớp 100% agent thật
+    for aid, wl in (("level2", 200), ("level3", 1500), ("level5", 200), ("level7", 30)):
+        ag_direct = create_agent(aid)
+        ag_trace = create_agent(aid)
+        direct_mv = ag_direct.select_move(ChessEnv(black_winning_fen), time_limit=None, max_workload=wl)
+        tr_mv, tr_stats, _, trace = run_agent_analysis_with_trace(
+            fen=black_winning_fen,
+            agent_id=aid,
+            agent=ag_trace,
+            time_limit=None,
+            max_workload=wl,
+            collect_trace=True,
+        )
+        assert tr_mv == direct_mv
+        assert trace is not None and trace.best_move_uci == direct_mv.uci()
+
+        # 2. Level 3 khi Đen đi (MIN theo hệ quy chiếu Trắng): fail-low phải mang dấu ">=" (không được "<=")
+        if aid == "level3":
+            last_payload = trace.steps[-1].payload
+            assert last_payload.get("turn_is_white") is False
+            for nd in last_payload.get("tree_nodes", []):
+                assert not str(nd.get("score_str", "")).startswith("<=")
+
+        # 3. Level 7 MCTS khi Đen thắng áp đảo: cả Q tầng 1, Q nút cháu tầng 2 và Leaf V đều cùng dấu dương (góc nhìn Đen)
+        if aid == "level7":
+            last_snap = trace.steps[-1].payload.get("tree_snapshot", [])
+            assert last_snap and last_snap[0]["q_value"] > 0.2
+            for g in last_snap[0].get("children", []):
+                if g["visits"] > 0:
+                    assert g["q_value"] > 0.0
+            for st in trace.steps:
+                if st.phase in ("SELECTION", "EXPANSION", "BACKPROP") and st.payload.get("active_path"):
+                    assert st.payload["leaf_value"] > 0.0
+                    break
