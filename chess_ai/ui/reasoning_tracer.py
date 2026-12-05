@@ -680,8 +680,8 @@ def _run_level5_unified(
             phase="TENSOR",
             title="1. Mã hóa bàn cờ sang Tensor (18 × 8 × 8)",
             explanation=(
-                "Mạng Dual-Head ResNet chuyển thế cờ hiện tại thành 18 kênh nhị phân (12 kênh quân cờ "
-                "theo góc nhìn bên đi + 4 kênh nhập thành + lượt đi + en passant), không sử dụng cây tìm kiếm."
+                "Mạng Dual-Head ResNet chuyển thế cờ hiện tại thành 18 kênh (12 kênh quân cờ "
+                "lật chuẩn hóa theo góc nhìn bên đi + 4 kênh nhập thành + 1 kênh En-Passant + 1 kênh luật 50 nước), không dùng cây tìm kiếm."
             ),
             preview_fen=fen,
             payload={**base_payload, "stage": 1},

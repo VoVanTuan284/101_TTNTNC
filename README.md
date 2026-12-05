@@ -41,17 +41,17 @@ Dự án hiện thực hóa một hệ thống Game AI Cờ vua chuẩn FIDE $8 
   - `report/`: Chứa báo cáo 5 chương, slide thuyết trình, poster A0 và link video demo.
 - **Tài liệu kỹ thuật (`docs/`):**
   - [`docs/TTNTNC_De_tai_cuoi_ky_Game_AI.pdf`](docs/TTNTNC_De_tai_cuoi_ky_Game_AI.pdf): Đề bài gốc và Rubric chấm điểm môn Trí tuệ Nhân tạo Nâng cao.
-  - [`docs/DECISIONS.md`](docs/DECISIONS.md): Hồ sơ các quyết định kiến trúc & kỹ thuật đã đóng băng (`ADR-01` $\to$ `ADR-08`).
+  - [`docs/DECISIONS.md`](docs/DECISIONS.md): Hồ sơ các quyết định kiến trúc & kỹ thuật đã đóng băng (`ADR-01` $\to$ `ADR-09`).
   - [`docs/CONTRIBUTIONS.md`](docs/CONTRIBUTIONS.md): Bảng phân công nhiệm vụ, nhánh Git và tỷ lệ đóng góp (`33.3% / 33.3% / 33.4%`) của 3 thành viên.
   - [`docs/PROMPT_AND_FILE_SPEC.md`](docs/PROMPT_AND_FILE_SPEC.md): Đặc tả kiến trúc Clean Architecture, 8 cấp độ tác tử và hợp đồng giao diện `GameEnv` / `ChessEnv` / `BaseAgent`.
   - [`docs/DATASET_SPEC.md`](docs/DATASET_SPEC.md): Quy trình ETL dữ liệu Lichess Elite Database, bộ lọc 5 tiêu chí, khử trùng Zobrist 64-bit, lưu trữ `np.memmap` và schema checkpoint.
   - [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md): Giao thức giải đấu Round-Robin 200 ván/cặp trên 50 khai cuộc, kiểm định Wilson/Bootstrap 95% và thiết kế 2 bài Ablation Studies.
-  - [`docs/UI_SPEC.md`](docs/UI_SPEC.md): Đặc tả giao diện Desktop Pygame (bố cục 3 cột, đồng hồ 2 đầu bàn cờ, Modal thiết lập ván đấu mới, Tab Nghiên cứu Thực nghiệm & bộ quân cờ `assets/`).
-  - [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md): Tài liệu tổng hợp toàn bộ nâng cấp **Version 2** (Tab `Analysis` phân tích ván đấu đa Agent, chế độ `Mô phỏng tư duy AI` theo kiến trúc Single Source of Truth, lịch sử nước đi có thanh cuộn, xuất file tùy chọn vị trí lưu & các bản sửa lỗi đa luồng/chấm điểm).
+  - [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md): Tài liệu tổng hợp toàn bộ nâng cấp **Version 2** (Tab `Analysis` phân tích ván đấu đa Agent, chế độ `Mô phỏng tư duy AI` theo kiến trúc Single Source of Truth, 2 chế độ hiệu ứng `Cơ bản / Nâng cao` trong `Cài đặt → Mô phỏng AI`, đồng bộ 8/8 biểu đồ Dark Theme Tab `Experiment`, lịch sử nước đi có thanh cuộn & kiểm định độ trung thực dấu góc nhìn).
   - [`docs/GITFLOW.md`](docs/GITFLOW.md): Quy trình chia nhánh, chuẩn Conventional Commits, quy định Pull Request và quản lý dữ liệu lớn.
-  - [`docs/HANDOFF_AND_QA.md`](docs/HANDOFF_AND_QA.md): Quy ước bàn giao giữa các thành viên và danh mục kịch bản kiểm thử tự động (hiện thực hóa thành 47 hàm `pytest` trên 11 tệp).
+  - [`docs/HANDOFF_AND_QA.md`](docs/HANDOFF_AND_QA.md): Quy ước bàn giao giữa các thành viên và danh mục kịch bản kiểm thử tự động (hiện thực hóa thành 54 hàm `pytest` trên 9 tệp kiểm thử đang hoạt động).
   - [`docs/SPRINT_PLAN_15DAYS.md`](docs/SPRINT_PLAN_15DAYS.md): Ma trận trách nhiệm RACI và lộ trình triển khai chi tiết 15 ngày theo 5 pha.
   - [`docs/REPORT_OUTLINE.md`](docs/REPORT_OUTLINE.md): 4 câu hỏi nghiên cứu (`RQ1`–`RQ4`) và dàn ý chi tiết Báo cáo khoa học 5 chương chuẩn IEEE.
+  - [`docs/101_TTNTNC_Architecture_Guide.pdf`](docs/101_TTNTNC_Architecture_Guide.pdf): Tài liệu PDF kỹ thuật 8 trang trình bày trọn vẹn thiết kế dự án `101_TTNTNC` (Clean Architecture, 8 cấp độ tác tử `L1`–`L8`, ETL Lichess Elite, Desktop UI V2.0 & Kết quả thực nghiệm `RQ1`–`RQ4`), kèm sơ đồ kiến trúc vector SVG phong cách cheat-sheet (tái tạo bằng [`scripts/build_architecture_pdf.py`](scripts/build_architecture_pdf.py)).
   - [`docs/NOTEBOOKS_GUIDE.md`](docs/NOTEBOOKS_GUIDE.md): Hướng dẫn cấu trúc, đầu vào/đầu ra và quy ước sử dụng bộ 6 notebook chuyên đề trong `notebooks/`.
 
 ---
@@ -94,7 +94,7 @@ pip install -e .
 Sau khi kích hoạt `.venv`, có thể chạy trực tiếp bằng `python -m ...` hoặc các lệnh CLI đã đăng ký trong [`pyproject.toml`](pyproject.toml):
 
 ```bash
-# 1. Chạy kiểm thử tự động (Core, L1-L8, ETL, Arena & UI: 47 tests pass)
+# 1. Chạy kiểm thử tự động (Core, L1-L8, ETL, Arena & UI: 54 tests pass)
 pytest -v
 
 # 2. Trích xuất dữ liệu từ Lichess Elite Database ra mảng nhị phân np.memmap
@@ -136,7 +136,7 @@ ChessPygameApp
 ```
 
 Click một quân rồi click ô đích để đi. Panel hỗ trợ ván mới, đảo bàn, undo, lịch sử nước đi có thanh cuộn và replay.
-Ngoài Tab `Play` và `Experiment`, phiên bản 2 bổ sung **Tab `Analysis`** (phân tích ván đấu từ Tab Play hoặc tệp `PGN`/`FEN`/`EPD`/`JSONL`, so sánh Hội đồng AI, nhánh thử `What-If`) và chế độ **Mô phỏng tư duy AI (`[T]`)** — chi tiết xem tại [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md).
+Ngoài Tab `Play` và `Experiment` (đồng bộ 8/8 biểu đồ Dark Theme), phiên bản 2 bổ sung **Tab `Analysis`** (phân tích ván đấu từ Tab Play hoặc tệp `PGN`/`FEN`/`EPD`/`JSONL`, so sánh Hội đồng AI, nhánh thử `What-If`) và chế độ **Mô phỏng tư duy AI (`[T]`)** với 2 gói hiệu ứng `Cơ bản` (mặc định, tối ưu máy yếu) / `Nâng cao` trong `Cài đặt → Mô phỏng AI` — chi tiết xem tại [`docs/VERSION_2_UPGRADES.md`](docs/VERSION_2_UPGRADES.md).
 Phím tắt: `N` (ván mới), `F` (đảo bàn), `U` (undo), `Home/Left/Right/End` (replay),
 `P` (đổi phe), `A` (đổi cấp AI), `B` (đổi time limit/số mô phỏng), `T` (mô phỏng tư duy AI trong Tab Analysis).
 

@@ -134,3 +134,18 @@ Tài liệu này ghi nhận toàn bộ các quyết định kiến trúc và thi
   * **TV2 (Deep Learning, ETL, Guided PUCT & Self-Play Lead):** Phụ trách `chess_ai/core/board_tensor.py`, `chess_ai/etl/` (`pgn_etl.py`, `memmap_dataset.py`), `chess_ai/models/` (`dual_resnet.py`, `loss.py`), `chess_ai/training/` (`train_supervised.py`, `selfplay.py`, `replay_buffer.py`), `chess_ai/search/mcts_puct.py`, và các tác tử `level5_supervised.py`, `level7_guided_mcts.py`, `level8_alphazero.py`.
   * **TV3 (UI, Arena, Testing, Configs & Analytics Lead):** Phụ trách `configs/`, `chess_ai/agents/registry.py`, `chess_ai/ui/desktop_pygame.py`, `chess_ai/arena/` (`match.py`, `tournament.py`, `metrics.py`, `pgn_exporter.py`), `chess_ai/experiments/ablation_mcts.py`, bộ kiểm thử `tests/`, các notebook phân tích (`notebooks/`), và kịch bản `scripts/reproduce_experiment.py`.
 
+---
+
+## ADR-09: Kiến Trúc `Single Source of Truth` & Hiệu Ứng 2 Tầng Cho Mô Phỏng Tư Duy AI (Version 2)
+
+* **Bối cảnh:** Trong Version 2, hệ thống bổ sung Tab `Analysis` và chế độ **Mô phỏng tư duy AI (Explainable AI Visualizer)** cho 7 cấp độ Agent full-board (`L1`–`L8`). Nếu tách riêng bộ sinh minh họa khỏi động cơ tìm kiếm thật sẽ phát sinh sai lệch nước đi/điểm lượng giá, đảo dấu Negamax ở các tầng sâu lẻ và gây nặng CPU khi vẽ nhiều hiệu ứng trên máy cấu hình thấp.
+* **Quyết định:**
+  1. **Single Source of Truth (`chess_ai/ui/reasoning_tracer.py`):** Mọi lượt phân tích và mô phỏng đều đi qua một điểm vào duy nhất `run_agent_analysis_with_trace(...)`, gắn hook ghi vết tùy chọn mặc định tắt (`None`/`False`) trực tiếp vào `level2_heuristic.py`, `alphabeta.py`, `mcts_uct.py`, `mcts_puct.py` để bảo toàn 100% tính tái lập của Arena/Thực nghiệm.
+  2. **Chuẩn hóa dấu góc nhìn & tính trung thực:**
+     * Level 3 Alpha-Beta dùng `TranspositionTable(16 MB)` sạch khi `collect_trace=True`, hiển thị rõ `ROOT (Trắng · MAX)` / `ROOT (Đen · MIN)` theo hệ quy chiếu Trắng và đổi đúng chiều bất đẳng thức fail-low (`<=` khi Trắng đi, `>=` khi Đen đi).
+     * MCTS (`L4`/`L7`/`L8`) quy đổi đồng nhất `Q` Tầng 1, `Q` nút cháu Tầng 2 và `Leaf V` ở độ sâu lẻ về góc nhìn bên đi tại `ROOT`, đồng thời ghép cặp chặt `(path_moves, leaf_val)` ở chế độ batched GPU.
+  3. **Hiệu ứng 2 chế độ trong `Cài đặt → Mô phỏng AI` (mặc định `Cơ bản`) & One-Shot Flow:**
+     * Tách biệt chế độ **Cơ bản (`standard` — mặc định)** nhẹ, bỏ qua hoàn toàn hiệu ứng nặng bằng nhánh điều kiện `if is_cinematic:` (zero-overhead), và chế độ **Nâng cao (`cinematic`)** chạy luồng suy nghĩ hữu hạn **1 lượt (`One-Shot Flow`)** xuyên đủ 2 tầng (hé lộ tuần tự trái-sang-phải cho Alpha-Beta, tín hiệu 2 chiều Selection ↔ Backprop cho MCTS) rồi dừng tĩnh hoàn toàn khi xong.
+     * Tối ưu Pygame bằng cache font (`_get_font`) và 1 lớp overlay bàn cờ tái sử dụng cỡ `416 × 416`, đảm bảo giữ vững 60 FPS trên cả 2 chế độ.
+
+

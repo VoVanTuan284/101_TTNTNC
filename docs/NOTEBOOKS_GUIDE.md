@@ -19,6 +19,11 @@ Tài liệu này mô tả cấu trúc, mục tiêu, dữ liệu đầu vào/đ�
 | 04 | [`04_deep_learning_agents_l5_l7_l8.ipynb`](../notebooks/04_deep_learning_agents_l5_l7_l8.ipynb) | Tác tử Học sâu (`Level 5`, `Level 7`, `Level 8`) | Theo dõi quá trình hội tụ `DualHeadResNet`, so sánh UCT vs PUCT (kèm FPU, Zobrist Cache, Batched Virtual Loss) và chu trình Self-Play / Arena Gating. |
 | 05 | [`05_ablation_studies.ipynb`](../notebooks/05_ablation_studies.ipynb) | Nghiên cứu Cắt bỏ (*Ablation Studies*) | Phân tích định lượng **Ablation 1** (chiến thuật `WAC-50`, `RQ2`) và **Ablation 2** (độ nhạy $N_{\text{sim}}$ của UCT `Level 4` & PUCT `Level 7`, bóc tách thành phần, `RQ1`, `RQ3`). |
 | 06 | [`06_arena_tournament_and_style_rq4.ipynb`](../notebooks/06_arena_tournament_and_style_rq4.ipynb) | Giải đấu Round-Robin & Phong cách (`RQ4`) | Tổng hợp Elo, ma trận thắng/hòa/thua với khoảng tin cậy Wilson/Bootstrap 95%, độ trễ nước đi và đặc trưng phong cách chơi. |
+| — | [`rq1_policy_value_puct.ipynb`](../notebooks/rq1_policy_value_puct.ipynb) | Trả lời câu hỏi nghiên cứu `RQ1` | Phân tích tác động kết hợp Policy Prior + Value Head trong Guided MCTS (`Level 7` vs `Level 5` / `Level 4`). |
+| — | [`rq2_classical_pruning_horizon.ipynb`](../notebooks/rq2_classical_pruning_horizon.ipynb) | Trả lời câu hỏi nghiên cứu `RQ2` | Phân tích hiệu quả cắt tỉa Alpha-Beta/TT và tác động của Quiescence Search với Horizon Effect trên `WAC-50`. |
+| — | [`rq3_mcts_diminishing_returns.ipynb`](../notebooks/rq3_mcts_diminishing_returns.ipynb) | Trả lời câu hỏi nghiên cứu `RQ3` | Khảo sát lợi ích biên giảm dần theo ngân sách mô phỏng $N_{\text{sim}}$ của UCT và PUCT. |
+| — | [`rq4_heuristic_vs_dl_style.ipynb`](../notebooks/rq4_heuristic_vs_dl_style.ipynb) | Trả lời câu hỏi nghiên cứu `RQ4` | Đối chiếu phong cách chơi giữa Heuristic/Tìm kiếm cổ điển và Học sâu (Move Agreement, Castling, độ dài ván). |
+| — | [`train_level5_colab.ipynb`](../notebooks/train_level5_colab.ipynb) | Huấn luyện `Level 5` ResNet (Colab) | Pipeline huấn luyện `DualHeadResNet` trên 1.000.000 mẫu Lichess Elite tạo trọng số `checkpoints/best_model.pt`. |
 | — | [`level2_heuristic_principles.ipynb`](../notebooks/level2_heuristic_principles.ipynb) | Nguyên tắc chơi `Level 2` | Minh họa trực quan phân tầng ưu tiên **6 Tiers (`Tier 1–6`)**, `SEE`, kiểm soát trung tâm và thống kê xung đột luật của `Level2HeuristicAgent`. |
 | — | [`ve_anh_custom.ipynb`](../notebooks/ve_anh_custom.ipynb) | Vẽ ảnh bàn cờ tùy chỉnh | Tái sử dụng `render_board_image()` để vẽ thế cờ bất kỳ, toàn bộ nước đi hợp lệ của `Level 1` và so sánh các tác tử. |
 | — | [`train_level8_colab.ipynb`](../notebooks/train_level8_colab.ipynb) | Huấn luyện `Level 8` AlphaZero (Colab) | Thực thi vòng lặp Self-Play $\rightarrow$ Replay Buffer Refinement $\rightarrow$ Arena Gating ($\ge 55\%$) khởi tạo ấm từ `Level 5` trên Colab T4 GPU. |
@@ -78,7 +83,7 @@ Tài liệu này mô tả cấu trúc, mục tiêu, dữ liệu đầu vào/đ�
 ### 2.7. `train_level8_colab.ipynb` — Huấn luyện `Level 8` AlphaZero Self-Play (Colab)
 - **Mục tiêu:** Thực thi pipeline huấn luyện `Level 8` trên Google Colab T4 GPU (`--iterations 6`, `--games-per-iter 20`, `--sims 100`, `--arena-games 20`) với cơ chế tự động nối tiếp từ Google Drive (`AUTO_RESUME`).
 - **Đầu vào chính:** `checkpoints/best_model.pt` (Warm-start từ `Level 5`), `resources/openings_50.epd`.
-- **Đầu ra chính:** `checkpoints/l8_alphazero_best.pt`, `checkpoints/l8_alphazero_latest.pt`, `results/training/selfplay_metrics.json`, `results/figures/fig_level8_selfplay_gating.png`.
+- **Đầu ra chính:** `checkpoints/l8_alphazero_best.pt` (trọng số Champion nộp kèm repo; tệp resume tạm trên Drive khi chạy Colab), `results/training/selfplay_metrics.json`, `results/figures/fig_level8_selfplay_gating.png`.
 
 ---
 

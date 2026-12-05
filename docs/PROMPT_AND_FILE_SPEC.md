@@ -36,16 +36,16 @@ Hệ thống được thiết kế theo nguyên lý kiến trúc sạch (Clean A
 │   ├── etl/                                 # Đường ống dữ liệu (pgn_etl, memmap_dataset)
 │   ├── arena/                               # Giải đấu & thống kê (match, tournament, metrics, pgn_exporter)
 │   ├── experiments/                         # Thực nghiệm bóc tách (ablation_search, ablation_mcts)
-│   └── ui/                                  # Giao diện Pygame Desktop (desktop_pygame, assets/)
+│   └── ui/                                  # Giao diện Pygame Desktop (desktop_pygame, reasoning_tracer, board_renderer, assets/)
 ├── resources/                               # Thế cờ chuẩn đầu vào (benchmark_positions.epd, openings_50.epd)
 ├── data/                                    # Dữ liệu huấn luyện dung lượng lớn (raw/, processed/ - gitignored)
-├── checkpoints/                             # Trọng số mô hình nộp kèm (commit best_model.pt & l6_krk_qtable.pkl)
-├── results/                                 # Kết quả thực nghiệm & biểu đồ nộp bài (round_robin, ablation1/2, training, figures)
+├── checkpoints/                             # Trọng số mô hình nộp kèm (best_model.pt, l6_krk_qtable.pkl, l8_alphazero_best.pt)
+├── results/                                 # Kết quả thực nghiệm & biểu đồ nộp bài (round_robin_200, dual_mode_200, ablation1/2, training, figures)
 ├── logs/                                    # Nhật ký debug lúc chạy (chess.log - gitignored)
-├── scripts/                                 # Kịch bản tái lập tự động (reproduce_experiment.py)
-├── notebooks/                               # Bộ 6 notebook chuyên đề, train_level5/8_colab & analysis.ipynb
-├── tests/                                   # Bộ 47 hàm kiểm thử tự động (11 tệp test_* + conftest + fixtures/)
-├── docs/                                    # Tài liệu đặc tả, đề bài, DECISIONS.md & CONTRIBUTIONS.md
+├── scripts/                                 # Kịch bản tái lập tự động (reproduce_experiment.py, run_round_robin_200_*, ...)
+├── notebooks/                               # Bộ 6 notebook chuyên đề (01–06), 4 notebook RQ1–RQ4, train_level5/8_colab & analysis.ipynb
+├── tests/                                   # Bộ 54 hàm kiểm thử tự động (9 tệp pytest hoạt động + fixtures/)
+├── docs/                                    # Tài liệu đặc tả, đề bài, DECISIONS.md, VERSION_2_UPGRADES.md & CONTRIBUTIONS.md
 └── report/                                  # Báo cáo 5 chương, Slide, Poster & Link Video Demo nộp bài
 ```
 
@@ -73,7 +73,7 @@ Theo quy định tại Mục 2 và Mục 5 của đề bài môn học, nhóm ph
   - Tầng học tăng cường & lai: Tác tử RL Cấp 6 trên cờ tàn KRK, Tác tử Guided MCTS (PUCT tích hợp Policy/Value) Cấp 7, và Vòng lặp Self-play Cấp 8.
   - Đường ống dữ liệu ETL: Lọc Lichess Elite Database, khử trùng lặp thế cờ bằng Zobrist Hash, phân tách Game-level split tất định, và lưu trữ mảng nhị phân `np.memmap`.
   - Khung đấu Arena trên 50 thế cờ khai cuộc cân bằng, đo kiểm thống kê Wilson Score $95\%$ và Paired Bootstrap $95\%$, độ trễ $p95$, NPS/SPS.
-  - Giao diện đồ họa Pygame đa luồng/tiến trình (đặc tả chi tiết tại `docs/UI_SPEC.md`) hỗ trợ Người đấu Người, Người đấu Máy, Máy đấu Máy và Tab Nghiên cứu Thực nghiệm.
+  - Giao diện đồ họa Pygame đa luồng (đặc tả nâng cấp Version 2 tại `docs/VERSION_2_UPGRADES.md`) hỗ trợ Tab `Play` (Người vs Người, Người vs Máy, Máy vs Máy), Tab `Analysis` (phân tích ván đấu đa Agent, Hội đồng AI, nhánh `What-If`, chế độ `Mô phỏng tư duy AI` với 2 gói hiệu ứng Cơ bản/Nâng cao) và Tab `Experiment` (Nghiên cứu Thực nghiệm).
 
 ---
 
